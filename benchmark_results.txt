@@ -1,3 +1,0 @@
-Performance Test Results
-=====================
-Graph size: 1000 vertices, 5000 edges
