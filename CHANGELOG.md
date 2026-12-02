@@ -1,0 +1,64 @@
+# Changelog
+
+Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
+версионирование — [SemVer](https://semver.org/lang/ru/).
+
+## [Unreleased]
+
+## [2.0.0] - 2026-12-03
+
+Переход на C++20 и кроссплатформенная сборка: одна кодовая база для Linux и Windows.
+
+### Added
+
+- C++20-ядро: `namespace routing`, единый публичный заголовок
+  `include/GraphBaseTool/graph.hpp`.
+- `a_star` с шаблонной эвристикой (`std::invocable<size_t, size_t>`), проверка
+  конечности эвристики на старте и при раскрытии вершины.
+- `bellman_ford` с корректным флагом отрицательного цикла; расстояния считаются
+  в `long double`, чтобы большие по модулю веса не маскировали цикл.
+- `has_negative_cycle()` / `get_negative_cycle()` — поиск отрицательного цикла
+  в любой компоненте графа.
+- `floyd_warshall_parallel` (OpenMP, фолбэк на `std::thread`) и
+  `floyd_warshall_bitset` с `DynamicBitset` без ограничения в 64 вершины.
+- Валидация входных данных: `std::out_of_range` на неверные индексы,
+  `std::invalid_argument` на `NaN`/`Inf`-веса и отрицательные веса в
+  `dijkstra`/`a_star`.
+- Загрузка CSV/JSON с защитой от абсурдных индексов, экспорт в Graphviz DOT,
+  `reserve()`, статистика графа (`get_stats`).
+- CMake-пакет: установка, `GraphBaseTool::GraphBaseTool`, `GraphBaseToolConfig.cmake`,
+  consumer smoke test в CI.
+- Примеры: `road_routing`, `negative_weights`, `grid_astar`.
+- Catch2 3-набор тестов с граничными случаями (пустой граф, петли,
+  недостижимые пары, отрицательные циклы, параллельный Флойд, загрузчики).
+- `GRAPHBASE_ENABLE_SANITIZERS` и CI-job с ASan/UBSan.
+- CI на Linux (GCC) и Windows (MSVC): сборка, тесты, smoke-бенчмарк, install.
+
+### Changed
+
+- Минимальные требования: CMake 3.20+, компилятор с C++20 (GCC 11+,
+  Clang 14+, MSVC 19.30+).
+- Зависимости подтягиваются через `find_package`, затем `FetchContent`
+  (`nlohmann_json`, `Catch2`); vcpkg больше не требуется.
+- Бенчмарки печатают JSON-строки, `benchmarks/run_benchmarks.py` собирает отчёт
+  и графики; сравнение с Boost.Graph, networkx и python-igraph.
+- `get_current_memory_usage()` работает на Linux через `/proc/self/statm`
+  (на Windows — `GetProcessMemoryInfo`, на прочих платформах возвращает 0).
+
+### Removed
+
+- Устаревший дубль заголовка `src/graph.hpp`.
+- Windows-специфичный установщик (`setup.py`, `.bat`/`.ps1`, `vcpkg_installed`).
+
+### Fixed
+
+- Кэш расстояний инвалидируется при `add_vertex`, `add_edge`, `remove_edge`
+  и `update_edge_weight`.
+- Отрицательные веса не «поддерживаются» молча в `dijkstra`/`a_star`,
+  а отклоняются с `std::invalid_argument`.
+- Компаратор очереди A* не ломается неконечной эвристикой.
+- `floyd_warshall_*` заполняет диагональ нулями, а недостижимые пары —
+  `infinity`, без мусора в матрице.
+
+[Unreleased]: https://github.com/HateByFate/GraphBaseTool/compare/v2.0.0...dev
+[2.0.0]: https://github.com/HateByFate/GraphBaseTool/releases/tag/v2.0.0

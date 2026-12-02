@@ -1,5 +1,8 @@
 # GraphBaseTool
 
+[![CI](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 `GraphBaseTool` — C++20-библиотека для взвешенных графов: базовые операции,
 кратчайшие пути, кэширование, статистика и профилирование.
 
@@ -141,6 +144,7 @@ python3 benchmarks/run_benchmarks.py --skip-external  # только C++
 
 - Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
 - План развития: `docs/ROADMAP.md`
+- История версий: `CHANGELOG.md`
 
 ## Структура проекта
 
@@ -153,9 +157,11 @@ GraphBaseTool/
 ├── benchmarks/
 ├── docs/
 ├── .github/workflows/ci.yml
-└── CMakeLists.txt
+├── CMakeLists.txt
+├── CHANGELOG.md
+└── LICENSE
 ```
 
 ## Лицензия
 
-MIT
+MIT — полный текст в `LICENSE`.
