@@ -15,8 +15,12 @@
 Все C++-бенчмарки печатают JSON-строки вида:
 
 ```json
-{"library":"GraphBaseTool","operation":"dijkstra","size":100,"edges":200,"time_ms":0.018,"memory_mb":0.0}
+{"library":"GraphBaseTool","operation":"dijkstra","size":100,"edges":200,"time_ms":0.018,"memory_mb":0.0,"seed":20261203}
 ```
+
+Датасет детерминирован: `performance_test` берёт seed из `GRAPHBASE_BENCH_SEED`
+(по умолчанию `20261203`) и печатает его в каждой строке. `graph_creation`
+меряет только `add_vertex`/`add_edge` — генерация рёбер в замер не входит.
 
 `run_benchmarks.py` парсит их и агрегирует.
 

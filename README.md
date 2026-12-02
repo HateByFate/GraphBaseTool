@@ -20,6 +20,21 @@
 - Статистика графа и профилирование операций.
 - Кроссплатформенность: Linux и Windows.
 
+## Демо
+
+Headless-визуализация Дейкстры на сетке 12×8: зелёные — зафиксированные вершины,
+жёлтые — фронт поиска, красный контур — текущая вершина, яркая линия — найденный
+кратчайший путь. Кадры рисует пример `examples/dijkstra_trace.cpp`: обход для
+анимации считается пошагово, но итоговые расстояния и сам маршрут сверяются с
+`Graph::dijkstra`, поэтому картинка не может разойтись с библиотекой. GIF
+воспроизводим:
+
+```bash
+python3 scripts/render_demo.py
+```
+
+![Трассировка Дейкстры](docs/images/dijkstra_grid.gif)
+
 ## Требования
 
 - Компилятор с C++20 (GCC 11+, Clang 14+, MSVC 19.30+).
@@ -87,11 +102,13 @@ int main() {
 | `road_routing` | Dijkstra на дорожном графе, восстановление маршрута и недостижимые вершины |
 | `negative_weights` | Bellman-Ford на графе обменных курсов, поиск арбитражного цикла |
 | `grid_astar` | A* с манхэттенской эвристикой на сетке с препятствиями |
+| `dijkstra_trace` | Пошаговая трассировка Дейкстры → SVG-кадры для headless-визуализации |
 
 ```bash
 ./build/bin/road_routing
 ./build/bin/negative_weights
 ./build/bin/grid_astar
+./build/bin/dijkstra_trace /tmp/graphbase-frames
 ```
 
 При multi-config сборке (MSVC) исполняемые файлы лежат в `build/bin/Release/`
@@ -144,6 +161,7 @@ python3 benchmarks/run_benchmarks.py --skip-external  # только C++
 
 - Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
 - План развития: `docs/ROADMAP.md`
+- Производительность стенда: `docs/PERFORMANCE.md`
 - История версий: `CHANGELOG.md`
 
 ## Структура проекта
@@ -155,7 +173,12 @@ GraphBaseTool/
 ├── tests/graph_test.cpp
 ├── examples/
 ├── benchmarks/
+├── scripts/
 ├── docs/
+│   ├── ARCHITECTURE_AND_API.md
+│   ├── ROADMAP.md
+│   ├── PERFORMANCE.md
+│   └── images/dijkstra_grid.gif
 ├── .github/workflows/ci.yml
 ├── CMakeLists.txt
 ├── CHANGELOG.md

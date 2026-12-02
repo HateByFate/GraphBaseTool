@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Headless-визуализация: `examples/dijkstra_trace` рисует пошаговые SVG-кадры
+  Дейкстры, `scripts/render_demo.py` собирает из них GIF для README. Итоговые
+  расстояния сверяются с `Graph::dijkstra`.
+- `docs/PERFORMANCE.md` и `scripts/make_perf_report.py`: отчёт собирается из
+  реального прогона (медианы, стенд, оговорки), а не пишется руками.
+
+### Changed
+
+- `docs/ROADMAP.md` переписан: GUI вынесен в явные не-цели, визуализация —
+  только headless; Python bindings переведены в условный этап с критериями входа.
+- `benchmarks/performance_test.cpp`: детерминированный seed
+  (`GRAPHBASE_BENCH_SEED`, по умолчанию `20261203`), `graph_creation` меряет
+  только `add_vertex`/`add_edge`, `*_optimized` помечены `alias_of`.
+  Мёртвые `measure_time`/`measure_memory_usage` удалены.
+
 ## [2.0.0] - 2026-12-03
 
 Переход на C++20 и кроссплатформенная сборка: одна кодовая база для Linux и Windows.

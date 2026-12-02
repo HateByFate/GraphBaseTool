@@ -18,7 +18,7 @@ option(GRAPHBASE_BUILD_BENCHMARKS "Build benchmark executables" ${GRAPHBASE_BENC
 option(GRAPHBASE_BUILD_EXAMPLES "Build example programs" ${GRAPHBASE_EXAMPLES_DEFAULT})
 
 # Имена примеров в одном месте: используются и target'ами, и регистрацией в ctest.
-set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar)
+set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar dijkstra_trace)
 option(GRAPHBASE_ENABLE_NATIVE "Enable -march=native (not portable)" OFF)
 option(GRAPHBASE_USE_OPENMP "Use OpenMP for parallel Floyd-Warshall when available" ON)
 option(GRAPHBASE_ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
