@@ -47,6 +47,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 - `-DGRAPHBASE_BUILD_TESTS=OFF` — без тестов;
 - `-DGRAPHBASE_BUILD_BENCHMARKS=OFF` — без бенчмарков;
+- `-DGRAPHBASE_BUILD_EXAMPLES=OFF` — без примеров;
 - `-DGRAPHBASE_ENABLE_NATIVE=ON` — `-march=native` (бинарь будет непереносимым);
 - `-DGRAPHBASE_USE_OPENMP=OFF` — отключить OpenMP.
 
@@ -72,6 +73,25 @@ int main() {
     // 5
 }
 ```
+
+## Примеры
+
+Готовые сценарии из `examples/` (собираются по умолчанию, каждый прогоняется в `ctest`):
+
+| Пример | Что показывает |
+| --- | --- |
+| `road_routing` | Dijkstra на дорожном графе, восстановление маршрута и недостижимые вершины |
+| `negative_weights` | Bellman-Ford на графе обменных курсов, поиск арбитражного цикла |
+| `grid_astar` | A* с манхэттенской эвристикой на сетке с препятствиями |
+
+```bash
+./build/bin/road_routing
+./build/bin/negative_weights
+./build/bin/grid_astar
+```
+
+При multi-config сборке (MSVC) исполняемые файлы лежат в `build/bin/Release/`
+и имеют расширение `.exe`, например `build\bin\Release\grid_astar.exe`.
 
 ## Семантика и инварианты
 
@@ -128,6 +148,7 @@ GraphBaseTool/
 ├── include/GraphBaseTool/graph.hpp
 ├── src/graph.cpp
 ├── tests/graph_test.cpp
+├── examples/
 ├── benchmarks/
 ├── docs/
 ├── .github/workflows/ci.yml

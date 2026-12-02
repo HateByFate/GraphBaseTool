@@ -6,13 +6,19 @@ include(GNUInstallDirs)
 if(PROJECT_IS_TOP_LEVEL)
     set(GRAPHBASE_TESTS_DEFAULT ON)
     set(GRAPHBASE_BENCHMARKS_DEFAULT ON)
+    set(GRAPHBASE_EXAMPLES_DEFAULT ON)
 else()
     set(GRAPHBASE_TESTS_DEFAULT OFF)
     set(GRAPHBASE_BENCHMARKS_DEFAULT OFF)
+    set(GRAPHBASE_EXAMPLES_DEFAULT OFF)
 endif()
 
 option(GRAPHBASE_BUILD_TESTS "Build Catch2 unit tests" ${GRAPHBASE_TESTS_DEFAULT})
 option(GRAPHBASE_BUILD_BENCHMARKS "Build benchmark executables" ${GRAPHBASE_BENCHMARKS_DEFAULT})
+option(GRAPHBASE_BUILD_EXAMPLES "Build example programs" ${GRAPHBASE_EXAMPLES_DEFAULT})
+
+# Имена примеров в одном месте: используются и target'ами, и регистрацией в ctest.
+set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar)
 option(GRAPHBASE_ENABLE_NATIVE "Enable -march=native (not portable)" OFF)
 option(GRAPHBASE_USE_OPENMP "Use OpenMP for parallel Floyd-Warshall when available" ON)
 
@@ -147,6 +153,16 @@ if(GRAPHBASE_BUILD_BENCHMARKS)
     endif()
 endif()
 
+# --- Примеры ---
+if(GRAPHBASE_BUILD_EXAMPLES)
+    foreach(example IN LISTS GRAPHBASE_EXAMPLES)
+        add_executable(graphbase_example_${example} examples/${example}.cpp)
+        set_target_properties(graphbase_example_${example} PROPERTIES OUTPUT_NAME ${example})
+        target_link_libraries(graphbase_example_${example} PRIVATE GraphBaseTool)
+        target_compile_options(graphbase_example_${example} PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+    endforeach()
+endif()
+
 # --- CTest (регистрируем только когда проект собирается сам по себе) ---
 if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
@@ -157,6 +173,16 @@ if(PROJECT_IS_TOP_LEVEL)
         add_test(NAME performance_test COMMAND graphbase_performance_test)
         set_tests_properties(performance_test PROPERTIES LABELS "benchmark" TIMEOUT 300)
     endif()
+    foreach(example IN LISTS GRAPHBASE_EXAMPLES)
+        if(TARGET graphbase_example_${example})
+            # Полагаемся на код возврата: пример сам проверяет ожидания и
+            # возвращает 1 при расхождении.
+            add_test(NAME example_${example} COMMAND graphbase_example_${example})
+            set_tests_properties(example_${example} PROPERTIES
+                LABELS "example"
+                TIMEOUT 60)
+        endif()
+    endforeach()
 endif()
 
 # --- Установка (только когда проект собирается сам по себе) ---
