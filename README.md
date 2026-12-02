@@ -50,6 +50,7 @@ ctest --test-dir build -C Release --output-on-failure
 - `-DGRAPHBASE_BUILD_EXAMPLES=OFF` — без примеров;
 - `-DGRAPHBASE_ENABLE_NATIVE=ON` — `-march=native` (бинарь будет непереносимым);
 - `-DGRAPHBASE_USE_OPENMP=OFF` — отключить OpenMP.
+- `-DGRAPHBASE_ENABLE_SANITIZERS=ON` — сборка с ASan+UBSan (GCC/Clang, не MSVC).
 
 ## Пример
 

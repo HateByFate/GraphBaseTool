@@ -67,6 +67,32 @@ jobs:
           cmake --build "$RUNNER_TEMP/consumer/build" --parallel
           "$RUNNER_TEMP/consumer/build/consumer"
 
+  linux-sanitizers:
+    name: Linux (GCC, ASan + UBSan)
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ catch2 nlohmann-json3-dev
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-asan
+          -DCMAKE_BUILD_TYPE=Debug
+          -DGRAPHBASE_ENABLE_SANITIZERS=ON
+
+      - name: Build
+        run: cmake --build build-asan --parallel
+
+      - name: Test
+        run: ctest --test-dir build-asan --output-on-failure
+
   windows:
     name: Windows (MSVC, C++20)
     runs-on: windows-latest

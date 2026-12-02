@@ -514,6 +514,53 @@ TEST_CASE("DOT export contains vertices and edges", "[graph][io]") {
     REQUIRE(dot.find("0 -> 1") != std::string::npos);
 }
 
+TEST_CASE("Caching keeps per-start results and survives toggling", "[graph][cache]") {
+    Graph graph;
+    for (int i = 0; i < 4; ++i) {
+        graph.add_vertex();
+    }
+    graph.add_edge({0, 1, 1.0});
+    graph.add_edge({1, 2, 2.0});
+    graph.add_edge({2, 3, 3.0});
+    graph.enable_caching(true);
+
+    const auto from_0 = graph.dijkstra(0);
+    // Заполняем вторую запись кэша через обёртку: она должна работать с тем же кэшем.
+    const auto from_1 = graph.dijkstra_optimized(1);
+    REQUIRE(from_0[3] == Catch::Approx(6.0));
+    REQUIRE(from_1[3] == Catch::Approx(5.0));
+    REQUIRE(std::isinf(from_1[0]));
+
+    // Обе записи живут в кэше независимо друг от друга.
+    REQUIRE(graph.dijkstra(0) == from_0);
+    REQUIRE(graph.dijkstra(1) == from_1);
+
+    // Переключение кэша не меняет семантику.
+    graph.enable_caching(false);
+    REQUIRE(graph.dijkstra(0) == from_0);
+    graph.enable_caching(true);
+    REQUIRE(graph.dijkstra(0) == from_0);
+}
+
+TEST_CASE("clear_cache is a safe no-op for empty and populated cache", "[graph][cache]") {
+    Graph graph;
+    REQUIRE_NOTHROW(graph.clear_cache());  // пустой граф, кэш ещё выключен
+
+    for (int i = 0; i < 3; ++i) {
+        graph.add_vertex();
+    }
+    graph.add_edge({0, 1, 2.0});
+    graph.add_edge({1, 2, 3.0});
+    graph.enable_caching(true);
+
+    // Содержимое кэша ненаблюдаемо через публичный API, поэтому проверяем
+    // только безопасность вызова и неизменность результатов после очистки.
+    const auto expected = graph.dijkstra(0);
+    REQUIRE_NOTHROW(graph.clear_cache());
+    REQUIRE_NOTHROW(graph.clear_cache());
+    REQUIRE(graph.dijkstra(0) == expected);
+}
+
 TEST_CASE("Profiling collects results", "[graph][profiling]") {
     Graph graph;
     graph.add_vertex();
@@ -531,4 +578,28 @@ TEST_CASE("Profiling collects results", "[graph][profiling]") {
     REQUIRE(graph.get_performance_stats().total_operations == 0);
 
     REQUIRE_NOTHROW(graph.get_current_memory_usage());
+}
+
+TEST_CASE("Memory usage reports resident memory when the OS exposes it",
+          "[graph][profiling][platform]") {
+    Graph graph;
+
+#if defined(__linux__)
+    // Контракт: 0 — «замер недоступен». Без procfs проверять > 0 нельзя.
+    if (!std::ifstream("/proc/self/statm")) {
+        WARN("procfs is not mounted: memory measurement is unavailable by contract");
+        REQUIRE(graph.get_current_memory_usage() == 0);
+        return;
+    }
+    REQUIRE(graph.get_current_memory_usage() > 0);
+#elif defined(_WIN32)
+    // GetProcessMemoryInfo может быть недоступен в песочнице: 0 допустим.
+    const auto usage = graph.get_current_memory_usage();
+    if (usage == 0) {
+        WARN("GetProcessMemoryInfo is unavailable: measurement returns 0 by contract");
+    }
+#else
+    // На прочих платформах замера нет — 0 это «нет данных», а не «0 байт».
+    REQUIRE(graph.get_current_memory_usage() == 0);
+#endif
 }
