@@ -1,16 +1,21 @@
-#include "../include/GraphBaseTool/graph.hpp"
+#include <GraphBaseTool/graph.hpp>
 #include <iostream>
 #include <chrono>
 #include <random>
 #include <fstream>
 #include <iomanip>
 #include <nlohmann/json.hpp>
-#include <windows.h>
 #include <vector>
 #include <algorithm>
 #include <atomic>
 #include <thread>
+#include <cstdio>
+#ifdef _WIN32
+#include <windows.h>
 #include <psapi.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace routing;
 using json = nlohmann::json;
@@ -61,14 +66,14 @@ json testDijkstra(Graph& graph, size_t startVertex) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)}
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)}
     };
 }
 
 // Функция для тестирования алгоритма A*
 json testAStar(Graph& graph, size_t startVertex, size_t endVertex) {
     graph.reset_performance_stats();
-    auto heuristic = [](size_t from, size_t to) {
+    auto heuristic = [](size_t /*from*/, size_t /*to*/) {
         return 0.0; // Простая эвристика для теста
     };
     auto result = graph.profile_operation("a_star", [&]() -> std::vector<size_t> {
@@ -79,7 +84,7 @@ json testAStar(Graph& graph, size_t startVertex, size_t endVertex) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)}
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)}
     };
 }
 
@@ -96,7 +101,7 @@ json testFloydWarshall(Graph& graph) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", static_cast<double>(result.memory_used) / (1024.0 * 1024.0)}
+        {"memory_mb", static_cast<double>(result.memory_delta) / (1024.0 * 1024.0)}
     };
 }
 
@@ -111,7 +116,7 @@ json testGraphCreation(size_t numVertices, size_t numEdges) {
         {"size", numVertices},
         {"edges", numEdges},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)}
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)}
     };
 }
 
@@ -128,7 +133,7 @@ json testNegativeCycle(Graph& graph) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", static_cast<double>(result.memory_used) / (1024.0 * 1024.0)}
+        {"memory_mb", static_cast<double>(result.memory_delta) / (1024.0 * 1024.0)}
     };
 }
 
@@ -136,16 +141,16 @@ json testNegativeCycle(Graph& graph) {
 json testMemoryProfile(Graph& graph) {
     graph.reset_performance_stats();
     auto result = graph.profile_operation("memory_profile", [&]() -> void {
-        // Пустая операция для измерения базового использования памяти
+        // Пустая операция: замеряем базовое использование памяти.
     });
-    
-    auto stats = graph.get_performance_stats();
+
+    // Здесь memory_mb — абсолютный RSS процесса, а не дельта операции.
     return {
         {"operation", "memory_profile"},
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", static_cast<double>(stats.peak_memory_usage) / (1024.0 * 1024.0)}
+        {"memory_mb", static_cast<double>(graph.get_current_memory_usage()) / (1024.0 * 1024.0)}
     };
 }
 
@@ -160,7 +165,7 @@ json testBellmanFord(Graph& graph, size_t startVertex) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)}
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)}
     };
 }
 
@@ -175,7 +180,7 @@ json testFloydWarshallParallel(Graph& graph, size_t num_threads) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)},
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)},
         {"threads", num_threads}
     };
 }
@@ -191,14 +196,14 @@ json testDijkstraOptimized(Graph& graph, size_t startVertex) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)}
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)}
     };
 }
 
 // Функция для тестирования оптимизированного алгоритма A*
 json testAStarOptimized(Graph& graph, size_t startVertex, size_t endVertex) {
     graph.reset_performance_stats();
-    auto heuristic = [](size_t from, size_t to) {
+    auto heuristic = [](size_t /*from*/, size_t /*to*/) {
         return 0.0; // Простая эвристика для теста
     };
     auto result = graph.profile_operation("a_star_optimized", [&]() -> std::vector<size_t> {
@@ -209,7 +214,7 @@ json testAStarOptimized(Graph& graph, size_t startVertex, size_t endVertex) {
         {"size", graph.vertex_count()},
         {"edges", graph.edge_count()},
         {"time_ms", std::chrono::duration<double, std::milli>(result.duration).count()},
-        {"memory_mb", result.memory_used / (1024.0 * 1024.0)}
+        {"memory_mb", result.memory_delta / (1024.0 * 1024.0)}
     };
 }
 
@@ -225,14 +230,28 @@ template<typename Func>
 double measure_memory_usage(Func&& func) {
     std::vector<double> measurements;
     for (int i = 0; i < 3; ++i) {  // Делаем 3 измерения
-        PROCESS_MEMORY_COUNTERS_EX pmc;
-        DWORD cb = sizeof(pmc);
-        
-        if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, cb)) {
-            return 0;
-        }
-        
-        double start_memory = (pmc.PrivateUsage + pmc.WorkingSetSize) / (1024.0 * 1024.0);
+        auto get_memory_mb = []() -> double {
+#ifdef _WIN32
+            PROCESS_MEMORY_COUNTERS_EX pmc;
+            DWORD cb = sizeof(pmc);
+            if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, cb)) {
+                return 0.0;
+            }
+            return (pmc.PrivateUsage + pmc.WorkingSetSize) / (1024.0 * 1024.0);
+#else
+            FILE* f = std::fopen("/proc/self/statm", "r");
+            if (!f) return 0.0;
+            long rss = 0;
+            if (std::fscanf(f, "%*s%ld", &rss) != 1) {
+                std::fclose(f);
+                return 0.0;
+            }
+            std::fclose(f);
+            long page_size = sysconf(_SC_PAGESIZE);
+            return (rss * page_size) / (1024.0 * 1024.0);
+#endif
+        };
+        double start_memory = get_memory_mb();
         
         // Создаем отдельный поток для мониторинга памяти
         std::atomic<double> peak_memory{0.0};
@@ -240,10 +259,7 @@ double measure_memory_usage(Func&& func) {
         
         std::thread monitor_thread([&]() {
             while (!should_stop) {
-                if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, cb)) {
-                    continue;
-                }
-                double current_memory = (pmc.PrivateUsage + pmc.WorkingSetSize) / (1024.0 * 1024.0);
+                double current_memory = get_memory_mb();
                 double current_peak = peak_memory.load();
                 while (current_memory > current_peak) {
                     if (peak_memory.compare_exchange_weak(current_peak, current_memory)) {

@@ -1,142 +1,160 @@
 # GraphBaseTool
 
-Библиотека для работы с графами, реализующая различные алгоритмы поиска кратчайших путей и другие операции с графами.
+`GraphBaseTool` — C++20-библиотека для взвешенных графов: базовые операции,
+кратчайшие пути, кэширование, статистика и профилирование.
+
+Подходит для учебных задач, прототипов и инженерных сценариев (routing,
+анализ сетей, game AI).
 
 ## Возможности
 
-- Создание и управление графами
-- Алгоритм Дейкстры для поиска кратчайших путей
-- Алгоритм Беллмана-Форда для работы с отрицательными весами
-- Алгоритм Флойда-Уоршелла для поиска кратчайших путей между всеми парами вершин
-- Параллельная реализация алгоритма Флойда-Уоршелла
-- Поиск отрицательных циклов
-- Модульные тесты
-- Тесты производительности
+- Управление графом: добавление/удаление рёбер, обновление весов, проверка связей.
+- Алгоритмы: `dijkstra`, `a_star` (шаблонная эвристика), `bellman_ford`,
+  `floyd_warshall`, `floyd_warshall_parallel`, `floyd_warshall_bitset`.
+- Поиск отрицательных циклов в любой компоненте графа.
+- Загрузка из CSV/JSON и экспорт в Graphviz DOT.
+- Кэш расстояний с автоматической инвалидацией при любом изменении графа.
+- Статистика графа и профилирование операций.
+- Кроссплатформенность: Linux и Windows.
 
 ## Требования
 
-- C++17
-- CMake 3.15 или выше
-- Boost
-- Python 3.8 или выше (для setup.py)
-- Git (для обновления)
+- Компилятор с C++20 (GCC 11+, Clang 14+, MSVC 19.30+).
+- CMake 3.20+.
+- `nlohmann_json` — обязательна для сборки библиотеки.
+- `Catch2` 3.x — только для тестов.
+- OpenMP — опционально, ускоряет `floyd_warshall_parallel`.
 
-## Установка
+Если зависимость не найдена в системе, CMake скачает её через `FetchContent`.
 
-### Автоматическая установка (рекомендуется)
-
-Для автоматической установки используйте скрипт `setup.py`:
+## Сборка
 
 ```bash
-python setup.py
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+ctest --test-dir build --output-on-failure
 ```
 
-Скрипт предоставляет интерактивное меню со следующими опциями:
+Windows (MSVC):
 
-1. **Полная установка**
-   - Проверяет и устанавливает vcpkg (если не установлен)
-   - Устанавливает необходимые зависимости (Boost)
-   - Собирает проект
-   - Запускает тесты для проверки корректности установки
-
-2. **Тесты производительности**
-   - Запускает все бенчмарки
-   - Создает папку `results` с результатами
-   - Генерирует графики и отчеты
-
-3. **Полное удаление**
-   - Удаляет все скомпилированные файлы
-   - Удаляет результаты тестов
-   - Очищает временные файлы
-
-4. **Обновление**
-   - Проверяет наличие обновлений на GitHub
-   - Скачивает и устанавливает последнюю версию
-   - Пересобирает проект
-
-5. **Выход**
-   - Завершает работу скрипта
-
-### Ручная установка
-
-Если вы предпочитаете установку вручную, выполните следующие шаги:
-
-1. Установите [vcpkg](https://github.com/microsoft/vcpkg):
-```bash
-git clone https://github.com/microsoft/vcpkg.git
-cd vcpkg
-./bootstrap-vcpkg.bat  # для Windows
+```powershell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-2. Установите необходимые зависимости:
-```bash
-vcpkg install boost:x64-windows
-vcpkg integrate install
-```
+Полезные опции CMake:
 
-3. Клонируйте репозиторий:
-```bash
-git clone https://github.com/HateByFate/GraphBaseTool.git
-cd GraphBaseTool
-```
+- `-DGRAPHBASE_BUILD_TESTS=OFF` — без тестов;
+- `-DGRAPHBASE_BUILD_BENCHMARKS=OFF` — без бенчмарков;
+- `-DGRAPHBASE_BUILD_EXAMPLES=OFF` — без примеров;
+- `-DGRAPHBASE_ENABLE_NATIVE=ON` — `-march=native` (бинарь будет непереносимым);
+- `-DGRAPHBASE_USE_OPENMP=OFF` — отключить OpenMP.
 
-4. Соберите проект:
-```bash
-mkdir build
-cd build
-cmake .. -DCMAKE_TOOLCHAIN_FILE=[path_to_vcpkg]/scripts/buildsystems/vcpkg.cmake
-cmake --build . --config Release
-```
-
-## Использование
+## Пример
 
 ```cpp
 #include <GraphBaseTool/graph.hpp>
+#include <iostream>
 
 int main() {
     routing::Graph graph;
-    
-    // Добавляем вершины
-    size_t v1 = graph.add_vertex();
-    size_t v2 = graph.add_vertex();
-    
-    // Добавляем ребро
-    graph.add_edge({v1, v2, 1.0});
-    
-    // Находим кратчайший путь
-    auto path = graph.dijkstra_shortest_path(v1, v2);
-    
-    return 0;
+
+    const std::size_t v0 = graph.add_vertex();
+    const std::size_t v1 = graph.add_vertex();
+    const std::size_t v2 = graph.add_vertex();
+
+    graph.add_edge({v0, v1, 3.0});
+    graph.add_edge({v1, v2, 2.0});
+    graph.add_edge({v0, v2, 10.0});
+
+    const auto distances = graph.dijkstra(v0);
+    std::cout << "Distance v0 -> v2: " << distances[v2] << '\n';
+    // 5
 }
 ```
 
-## Запуск тестов
+## Примеры
+
+Готовые сценарии из `examples/` (собираются по умолчанию, каждый прогоняется в `ctest`):
+
+| Пример | Что показывает |
+| --- | --- |
+| `road_routing` | Dijkstra на дорожном графе, восстановление маршрута и недостижимые вершины |
+| `negative_weights` | Bellman-Ford на графе обменных курсов, поиск арбитражного цикла |
+| `grid_astar` | A* с манхэттенской эвристикой на сетке с препятствиями |
 
 ```bash
-python setup.py test
+./build/bin/road_routing
+./build/bin/negative_weights
+./build/bin/grid_astar
 ```
+
+При multi-config сборке (MSVC) исполняемые файлы лежат в `build/bin/Release/`
+и имеют расширение `.exe`, например `build\bin\Release\grid_astar.exe`.
+
+## Семантика и инварианты
+
+- Индексы вершин — `std::size_t`; выход за границы бросает `std::out_of_range`.
+- Веса рёбер должны быть конечными; `NaN`/`Inf` отклоняются `std::invalid_argument`.
+- `dijkstra` и `a_star` требуют неотрицательных весов и бросают
+  `std::invalid_argument` при отрицательном ребре.
+- `a_star` использует эвристику вызывающего кода; если она вернёт `NaN`/`Inf`,
+  бросается `std::invalid_argument`. При несогласованной эвристике путь может
+  быть неоптимальным (но это не UB).
+- `bellman_ford` возвращает `{distances, has_negative_cycle}`; при отрицательном
+  цикле расстояния не являются кратчайшими путями.
+- `floyd_warshall*` возвращает матрицу `N×N`: диагональ `0` (кроме вершин на
+  отрицательном цикле), недостижимые пары — `infinity`. `floyd_warshall_bitset`
+  возвращает матрицу достижимости без ограничения в 64 вершины.
+- Повторный `add_edge(from, to, w)` обновляет вес существующего ребра.
+- Кэш (`enable_caching(true)`) инвалидируется при `add_vertex`, `add_edge`,
+  `remove_edge`, `update_edge_weight`.
+- `profile_operation` пишет в `ProfilingResult::memory_delta` прирост RSS за
+  операцию; `PerformanceStats::peak_memory_delta` — максимум такого прироста.
+  Абсолютный RSS процесса даёт `get_current_memory_usage()` (`0`, если замер
+  недоступен на платформе).
+- Класс не потокобезопасен: мутации и чтение из разных потоков требуют внешней
+  синхронизации.
+
+## Тесты и бенчмарки
+
+```bash
+./build/bin/graph_test
+ctest --test-dir build --output-on-failure
+./build/bin/performance_test
+```
+
+`ctest` запускает и бенчмарк (`performance_test`) с меткой `benchmark`.
+
+Полный прогон с отчётом и сравнением с другими библиотеками (Linux/Windows):
+
+```bash
+python3 benchmarks/run_benchmarks.py                 # всё, что установлено
+python3 benchmarks/run_benchmarks.py --skip-external  # только C++
+```
+
+Подробности — в `benchmarks/README.md`.
+
+## Документация
+
+- Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
+- План развития: `docs/ROADMAP.md`
 
 ## Структура проекта
 
-```
+```text
 GraphBaseTool/
-├── include/
-│   └── GraphBaseTool/
-│       └── graph.hpp
-├── src/
-│   └── graph.cpp
-├── tests/
-│   ├── graph_test.cpp
-│   └── performance_test.cpp
+├── include/GraphBaseTool/graph.hpp
+├── src/graph.cpp
+├── tests/graph_test.cpp
+├── examples/
 ├── benchmarks/
-│   └── run_benchmarks.py
-├── CMakeLists.txt
-├── setup.py
-├── requirements.txt
-└── README.md
+├── docs/
+├── .github/workflows/ci.yml
+└── CMakeLists.txt
 ```
 
 ## Лицензия
 
-MIT License
-
+MIT

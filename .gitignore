@@ -2,6 +2,14 @@
 build/
 results/
 
+# vcpkg и артефакты CMake/CTest
+vcpkg_installed/
+vcpkg/
+Testing/
+
+# Локальный артефакт старого прогона бенчмарков
+/benchmark_results.txt
+
 # Python
 __pycache__/
 *.py[cod]
