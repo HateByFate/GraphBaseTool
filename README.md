@@ -107,6 +107,15 @@ ctest --test-dir build --output-on-failure
 
 `ctest` запускает и бенчмарк (`performance_test`) с меткой `benchmark`.
 
+Полный прогон с отчётом и сравнением с другими библиотеками (Linux/Windows):
+
+```bash
+python3 benchmarks/run_benchmarks.py                 # всё, что установлено
+python3 benchmarks/run_benchmarks.py --skip-external  # только C++
+```
+
+Подробности — в `benchmarks/README.md`.
+
 ## Документация
 
 - Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
