@@ -1,312 +1,424 @@
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#include <psapi.h>
-#pragma comment(lib, "Psapi.lib")
+#if defined(_WIN32)
+#  define NOMINMAX
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#  include <psapi.h>
+#elif defined(__linux__) || defined(__unix__)
+#  include <unistd.h>
 #endif
 
-#include "../include/GraphBaseTool/graph.hpp"
-#include <stdexcept>
-#include <fstream>
-#include <sstream>
-#include <queue>
-#include <limits>
-#include <algorithm>
-#include <chrono>
-#include <thread>
-#include <bitset>
-#include <stack>
-#include <iostream>
-#include <nlohmann/json.hpp>
+#include <GraphBaseTool/graph.hpp>
 
-using json = nlohmann::json;
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+#include <nlohmann/json.hpp>
 
 namespace routing {
 
-size_t Graph::add_vertex() {
-    vertices_.emplace_back();
-    vertices_.back().adjacency_mask.resize(vertex_count_ + 1, false);
-    for (auto& vertex : vertices_) {
-        vertex.adjacency_mask.resize(vertex_count_ + 1, false);
+namespace {
+
+constexpr double kInfinity = std::numeric_limits<double>::infinity();
+
+// Разумный предел на индекс вершины из файла: защищает от переполнения
+// max_index + 1 и от случайной аллокации под 10^9 вершин.
+constexpr std::size_t kMaxLoadedVertexIndex = 10'000'000;
+
+void require_finite_weight(double weight) {
+    if (!std::isfinite(weight)) {
+        throw std::invalid_argument("edge weight must be finite");
     }
-    return vertex_count_++;
 }
 
-void Graph::add_edge(const Edge& edge) {
-    if (edge.from >= vertex_count_ || edge.to >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
-    }
-    auto& vertex = vertices_[edge.from];
-    vertex.edges.push_back({edge.to, edge.weight});
-    vertex.degree++;
-    vertex.adjacency_mask[edge.to] = true;
-    update_stats();
+std::string trim_left(const std::string& line) {
+    const auto first = std::find_if_not(line.begin(), line.end(), [](unsigned char c) {
+        return std::isspace(c) != 0;
+    });
+    return std::string(first, line.end());
 }
 
-void Graph::remove_edge(size_t from, size_t to) {
-    if (from >= vertex_count_ || to >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// DynamicBitset
+// ---------------------------------------------------------------------------
+
+DynamicBitset::DynamicBitset(std::size_t bits) : words_((bits + 63) / 64, 0), size_(bits) {}
+
+void DynamicBitset::set(std::size_t pos) {
+    if (pos >= size_) {
+        throw std::out_of_range("DynamicBitset::set: index out of range");
     }
-    auto& vertex = vertices_[from];
-    if (vertex.adjacency_mask[to]) {
-        auto it = std::find_if(vertex.edges.begin(), vertex.edges.end(),
-                             [to](const InternalEdge& e) { return e.to == to; });
-        if (it != vertex.edges.end()) {
-            vertex.edges.erase(it);
-            vertex.degree--;
-            vertex.adjacency_mask[to] = false;
-            update_stats();
+    words_[pos / 64] |= (std::uint64_t{1} << (pos % 64));
+}
+
+bool DynamicBitset::test(std::size_t pos) const {
+    if (pos >= size_) {
+        throw std::out_of_range("DynamicBitset::test: index out of range");
+    }
+    return ((words_[pos / 64] >> (pos % 64)) & std::uint64_t{1}) != 0;
+}
+
+void DynamicBitset::operator|=(const DynamicBitset& other) {
+    if (other.size_ != size_) {
+        throw std::invalid_argument("DynamicBitset::operator|=: size mismatch");
+    }
+    for (std::size_t i = 0; i < words_.size(); ++i) {
+        words_[i] |= other.words_[i];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Служебные проверки
+// ---------------------------------------------------------------------------
+
+void Graph::validate_vertex(std::size_t vertex) const {
+    if (vertex >= vertex_count_) {
+        throw std::out_of_range("vertex index out of range");
+    }
+}
+
+void Graph::validate_no_negative_weights() const {
+    for (const auto& edges : adjacency_) {
+        for (const auto& edge : edges) {
+            if (edge.weight < 0.0) {
+                throw std::invalid_argument(
+                    "negative edge weight is not supported by this algorithm");
+            }
         }
     }
 }
 
-void Graph::update_edge_weight(size_t from, size_t to, double weight) {
-    if (from >= vertex_count_ || to >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
-    }
-    auto& edges = vertices_[from].edges;
-    auto it = std::find_if(edges.begin(), edges.end(),
-                          [to](const InternalEdge& e) { return e.to == to; });
-    if (it != edges.end()) {
-        it->weight = weight;
-    }
+void Graph::invalidate_cache() const {
+    distance_cache_.clear();
 }
 
-std::vector<Edge> Graph::get_neighbors(size_t vertex) const {
-    if (vertex >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
+// ---------------------------------------------------------------------------
+// Построение графа
+// ---------------------------------------------------------------------------
+
+std::size_t Graph::add_vertex() {
+    adjacency_.emplace_back();
+    invalidate_cache();
+    return vertex_count_++;
+}
+
+void Graph::add_edge(const Edge& edge) {
+    add_edge(edge.from, edge.to, edge.weight);
+}
+
+void Graph::add_edge(std::size_t from, std::size_t to, double weight) {
+    validate_vertex(from);
+    validate_vertex(to);
+    require_finite_weight(weight);
+
+    auto& edges = adjacency_[from];
+    const auto it = std::find_if(edges.begin(), edges.end(),
+                                 [to](const InternalEdge& e) { return e.to == to; });
+    if (it != edges.end()) {
+        // Повторное ребро обновляет вес, а не плодит дубликаты.
+        it->weight = weight;
+    } else {
+        edges.push_back({to, weight});
+        ++edge_count_;
     }
+    invalidate_cache();
+}
+
+bool Graph::remove_edge(std::size_t from, std::size_t to) {
+    validate_vertex(from);
+    validate_vertex(to);
+
+    auto& edges = adjacency_[from];
+    const auto it = std::find_if(edges.begin(), edges.end(),
+                                 [to](const InternalEdge& e) { return e.to == to; });
+    if (it == edges.end()) {
+        return false;
+    }
+    edges.erase(it);
+    --edge_count_;
+    invalidate_cache();
+    return true;
+}
+
+void Graph::update_edge_weight(std::size_t from, std::size_t to, double weight) {
+    validate_vertex(from);
+    validate_vertex(to);
+    require_finite_weight(weight);
+
+    auto& edges = adjacency_[from];
+    const auto it = std::find_if(edges.begin(), edges.end(),
+                                 [to](const InternalEdge& e) { return e.to == to; });
+    if (it == edges.end()) {
+        throw std::invalid_argument("update_edge_weight: edge does not exist");
+    }
+    it->weight = weight;
+    invalidate_cache();
+}
+
+// ---------------------------------------------------------------------------
+// Запросы
+// ---------------------------------------------------------------------------
+
+bool Graph::has_edge(std::size_t from, std::size_t to) const {
+    validate_vertex(from);
+    validate_vertex(to);
+    const auto& edges = adjacency_[from];
+    return std::any_of(edges.begin(), edges.end(),
+                       [to](const InternalEdge& e) { return e.to == to; });
+}
+
+std::optional<double> Graph::get_edge_weight(std::size_t from, std::size_t to) const {
+    validate_vertex(from);
+    validate_vertex(to);
+    for (const auto& edge : adjacency_[from]) {
+        if (edge.to == to) {
+            return edge.weight;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<Edge> Graph::get_neighbors(std::size_t vertex) const {
+    validate_vertex(vertex);
     std::vector<Edge> neighbors;
-    neighbors.reserve(vertices_[vertex].edges.size());
-    for (const auto& edge : vertices_[vertex].edges) {
+    neighbors.reserve(adjacency_[vertex].size());
+    for (const auto& edge : adjacency_[vertex]) {
         neighbors.push_back({vertex, edge.to, edge.weight});
     }
     return neighbors;
 }
 
-double Graph::get_edge_weight(size_t from, size_t to) const {
-    if (from >= vertex_count_ || to >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
+// ---------------------------------------------------------------------------
+// Кратчайшие пути
+// ---------------------------------------------------------------------------
+
+std::vector<double> Graph::dijkstra(std::size_t start) const {
+    validate_vertex(start);
+
+    if (caching_enabled_) {
+        const auto cached = distance_cache_.find(start);
+        if (cached != distance_cache_.end()) {
+            return cached->second;
+        }
     }
-    if (!vertices_[from].adjacency_mask[to]) {
-        return std::numeric_limits<double>::infinity();
+
+    validate_no_negative_weights();
+
+    const std::size_t n = vertex_count_;
+    std::vector<double> distances(n, kInfinity);
+    distances[start] = 0.0;
+
+    using Node = std::pair<double, std::size_t>;
+    std::priority_queue<Node, std::vector<Node>, std::greater<>> queue;
+    queue.push({0.0, start});
+
+    while (!queue.empty()) {
+        const auto [dist, u] = queue.top();
+        queue.pop();
+        if (dist > distances[u]) {
+            continue;
+        }
+        for (const auto& edge : adjacency_[u]) {
+            const double candidate = dist + edge.weight;
+            if (candidate < distances[edge.to]) {
+                distances[edge.to] = candidate;
+                queue.push({candidate, edge.to});
+            }
+        }
     }
-    const auto& edges = vertices_[from].edges;
-    auto it = std::find_if(edges.begin(), edges.end(),
-                          [to](const InternalEdge& e) { return e.to == to; });
-    return it != edges.end() ? it->weight : std::numeric_limits<double>::infinity();
+
+    if (caching_enabled_) {
+        distance_cache_[start] = distances;
+    }
+    return distances;
 }
 
-size_t Graph::vertex_count() const {
-    return vertex_count_;
-}
+std::pair<std::vector<double>, bool> Graph::bellman_ford(std::size_t start) const {
+    validate_vertex(start);
 
-size_t Graph::edge_count() const {
-    size_t count = 0;
-    for (const auto& vertex : vertices_) {
-        count += vertex.edges.size();
+    const std::size_t n = vertex_count_;
+    // Копим в long double: сумма нескольких больших по модулю отрицательных
+    // весов не должна переполняться в -inf, иначе релаксация перестаёт
+    // детектироваться и флаг отрицательного цикла врёт. На MSVC long double
+    // совпадает с double — там диапазон тот же, но поведение остаётся корректным.
+    const long double kInfLd = std::numeric_limits<long double>::infinity();
+    std::vector<long double> work(n, kInfLd);
+    work[start] = 0.0L;
+
+    for (std::size_t iter = 0; iter + 1 < n; ++iter) {
+        bool changed = false;
+        for (std::size_t u = 0; u < n; ++u) {
+            if (work[u] == kInfLd) {
+                continue;
+            }
+            for (const auto& edge : adjacency_[u]) {
+                const long double candidate = work[u] + static_cast<long double>(edge.weight);
+                if (candidate < work[edge.to]) {
+                    work[edge.to] = candidate;
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) {
+            break;
+        }
     }
-    return count;
+
+    bool has_cycle = false;
+    for (std::size_t u = 0; u < n; ++u) {
+        if (work[u] == kInfLd) {
+            continue;
+        }
+        for (const auto& edge : adjacency_[u]) {
+            if (work[u] + static_cast<long double>(edge.weight) < work[edge.to]) {
+                has_cycle = true;
+                break;
+            }
+        }
+        if (has_cycle) {
+            break;
+        }
+    }
+
+    std::vector<double> distances(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        distances[i] = static_cast<double>(work[i]);
+    }
+    return {std::move(distances), has_cycle};
 }
 
-bool Graph::has_edge(size_t from, size_t to) const {
-    if (from >= vertices_.size() || to >= vertices_.size()) {
+bool Graph::has_negative_cycle() const {
+    const std::size_t n = vertex_count_;
+    if (n == 0) {
         return false;
     }
-    return vertices_[from].adjacency_mask[to];
-}
 
-std::vector<double> Graph::dijkstra(size_t start) const {
-    if (start >= vertex_count_) {
-        throw std::out_of_range("Start vertex index out of range");
-    }
-    std::vector<double> distances(vertex_count_, std::numeric_limits<double>::infinity());
-    distances[start] = 0;
-    std::priority_queue<std::pair<double, size_t>,
-                       std::vector<std::pair<double, size_t>>,
-                       std::greater<>> pq;
-    pq.push({0, start});
-    while (!pq.empty()) {
-        auto [dist, u] = pq.top();
-        pq.pop();
-        if (dist > distances[u]) continue;
-        for (const auto& edge : vertices_[u].edges) {
-            size_t v = edge.to;
-            double new_dist = distances[u] + edge.weight;
-            if (new_dist < distances[v]) {
-                distances[v] = new_dist;
-                pq.push({new_dist, v});
-            }
-        }
-    }
-    return distances;
-}
-
-std::vector<size_t> Graph::a_star(size_t start, size_t goal,
-                                 std::function<double(size_t, size_t)> heuristic) const {
-    if (start >= vertex_count_ || goal >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
-    }
-    std::vector<double> g_score(vertex_count_, std::numeric_limits<double>::infinity());
-    std::vector<double> f_score(vertex_count_, std::numeric_limits<double>::infinity());
-    std::vector<size_t> came_from(vertex_count_, vertex_count_);
-    g_score[start] = 0;
-    f_score[start] = heuristic(start, goal);
-    std::priority_queue<std::pair<double, size_t>,
-                       std::vector<std::pair<double, size_t>>,
-                       std::greater<>> open_set;
-    open_set.push({f_score[start], start});
-    while (!open_set.empty()) {
-        auto [current_f, current] = open_set.top();
-        open_set.pop();
-        if (current == goal) {
-            std::vector<size_t> path;
-            for (size_t v = current; v != vertex_count_; v = came_from[v]) {
-                path.push_back(v);
-            }
-            std::reverse(path.begin(), path.end());
-            return path;
-        }
-        for (const auto& edge : vertices_[current].edges) {
-            size_t neighbor = edge.to;
-            double tentative_g_score = g_score[current] + edge.weight;
-            if (tentative_g_score < g_score[neighbor]) {
-                came_from[neighbor] = current;
-                g_score[neighbor] = tentative_g_score;
-                f_score[neighbor] = g_score[neighbor] + heuristic(neighbor, goal);
-                open_set.push({f_score[neighbor], neighbor});
-            }
-        }
-    }
-    return {}; // Путь не найден
-}
-
-std::vector<double> Graph::dijkstra_optimized(size_t start) const {
-    if (start >= vertex_count_) {
-        throw std::out_of_range("Start vertex index out of range");
-    }
-    std::vector<double> distances(vertex_count_, std::numeric_limits<double>::infinity());
-    distances[start] = 0;
-    std::vector<bool> visited(vertex_count_, false);
-    
-    // Используем бинарную кучу для оптимизации
-    std::priority_queue<std::pair<double, size_t>,
-                       std::vector<std::pair<double, size_t>>,
-                       std::greater<>> pq;
-    pq.push({0, start});
-    
-    while (!pq.empty()) {
-        auto [dist, u] = pq.top();
-        pq.pop();
-        
-        if (visited[u]) continue;
-        visited[u] = true;
-        
-        const auto& vertex = vertices_[u];
-        for (const auto& edge : vertex.edges) {
-            size_t v = edge.to;
-            if (!visited[v]) {
-                double new_dist = distances[u] + edge.weight;
-                if (new_dist < distances[v]) {
-                    distances[v] = new_dist;
-                    pq.push({new_dist, v});
+    // Виртуальный источник: все расстояния стартуют с нуля, поэтому
+    // отрицательный цикл находится в любой компоненте графа.
+    // long double — чтобы сумма больших отрицательных весов не дала -inf.
+    std::vector<long double> distances(n, 0.0L);
+    for (std::size_t iter = 0; iter + 1 < n; ++iter) {
+        bool changed = false;
+        for (std::size_t u = 0; u < n; ++u) {
+            for (const auto& edge : adjacency_[u]) {
+                const long double candidate = distances[u] + static_cast<long double>(edge.weight);
+                if (candidate < distances[edge.to]) {
+                    distances[edge.to] = candidate;
+                    changed = true;
                 }
             }
         }
-    }
-    return distances;
-}
-
-std::vector<size_t> Graph::a_star_optimized(size_t start, size_t goal,
-                                          std::function<double(size_t, size_t)> heuristic) const {
-    if (start >= vertex_count_ || goal >= vertex_count_) {
-        throw std::out_of_range("Vertex index out of range");
-    }
-    std::vector<double> g_score(vertex_count_, std::numeric_limits<double>::infinity());
-    std::vector<double> f_score(vertex_count_, std::numeric_limits<double>::infinity());
-    std::vector<size_t> came_from(vertex_count_, vertex_count_);
-    std::vector<bool> closed_set(vertex_count_, false);
-    g_score[start] = 0;
-    f_score[start] = heuristic(start, goal);
-    std::priority_queue<std::pair<double, size_t>,
-                       std::vector<std::pair<double, size_t>>,
-                       std::greater<>> open_set;
-    open_set.push({f_score[start], start});
-    while (!open_set.empty()) {
-        auto [current_f, current] = open_set.top();
-        open_set.pop();
-        if (current == goal) {
-            std::vector<size_t> path;
-            for (size_t v = current; v != vertex_count_; v = came_from[v]) {
-                path.push_back(v);
-            }
-            std::reverse(path.begin(), path.end());
-            return path;
+        if (!changed) {
+            return false;
         }
-        if (closed_set[current]) continue;
-        closed_set[current] = true;
-        for (const auto& edge : vertices_[current].edges) {
-            size_t neighbor = edge.to;
-            if (closed_set[neighbor]) continue;
-            double tentative_g_score = g_score[current] + edge.weight;
-            if (tentative_g_score < g_score[neighbor]) {
-                came_from[neighbor] = current;
-                g_score[neighbor] = tentative_g_score;
-                f_score[neighbor] = g_score[neighbor] + heuristic(neighbor, goal);
-                open_set.push({f_score[neighbor], neighbor});
+    }
+
+    for (std::size_t u = 0; u < n; ++u) {
+        for (const auto& edge : adjacency_[u]) {
+            if (distances[u] + static_cast<long double>(edge.weight) < distances[edge.to]) {
+                return true;
             }
         }
     }
-    return {}; // Путь не найден
+    return false;
 }
 
-std::pair<std::vector<double>, bool> Graph::bellman_ford(size_t start) const {
-    if (start >= vertex_count_) {
-        throw std::out_of_range("Start vertex index out of range");
+std::vector<std::size_t> Graph::get_negative_cycle() const {
+    const std::size_t n = vertex_count_;
+    if (n == 0) {
+        return {};
     }
-    std::vector<double> distances(vertex_count_, std::numeric_limits<double>::infinity());
-    distances[start] = 0;
-    for (size_t i = 0; i < vertex_count_ - 1; ++i) {
-        for (size_t u = 0; u < vertex_count_; ++u) {
-            for (const auto& edge : vertices_[u].edges) {
-                size_t v = edge.to;
-                if (distances[u] != std::numeric_limits<double>::infinity() &&
-                    distances[u] + edge.weight < distances[v]) {
-                    distances[v] = distances[u] + edge.weight;
+
+    std::vector<long double> distances(n, 0.0L);
+    std::vector<std::size_t> predecessor(n, n);
+    std::size_t cycle_start = n;
+
+    for (std::size_t iter = 0; iter < n; ++iter) {
+        bool changed = false;
+        for (std::size_t u = 0; u < n; ++u) {
+            for (const auto& edge : adjacency_[u]) {
+                const long double candidate = distances[u] + static_cast<long double>(edge.weight);
+                if (candidate < distances[edge.to]) {
+                    distances[edge.to] = candidate;
+                    predecessor[edge.to] = u;
+                    changed = true;
+                    if (iter == n - 1) {
+                        cycle_start = edge.to;
+                    }
                 }
             }
         }
-    }
-    for (size_t u = 0; u < vertex_count_; ++u) {
-        for (const auto& edge : vertices_[u].edges) {
-            size_t v = edge.to;
-            if (distances[u] != std::numeric_limits<double>::infinity() &&
-                distances[u] + edge.weight < distances[v]) {
-                return {distances, true};
-            }
+        if (!changed) {
+            return {};
         }
     }
-    return {distances, false};
+
+    if (cycle_start == n) {
+        return {};
+    }
+
+    // Отступаем на n шагов, чтобы гарантированно попасть внутрь цикла.
+    std::size_t v = cycle_start;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (predecessor[v] == n) {
+            return {};
+        }
+        v = predecessor[v];
+    }
+
+    std::vector<std::size_t> cycle;
+    std::size_t current = v;
+    do {
+        cycle.push_back(current);
+        current = predecessor[current];
+    } while (current != v);
+
+    std::reverse(cycle.begin(), cycle.end());
+    return cycle;
+}
+
+// ---------------------------------------------------------------------------
+// Floyd-Warshall
+// ---------------------------------------------------------------------------
+
+std::vector<std::vector<double>> Graph::floyd_warshall_init() const {
+    const std::size_t n = vertex_count_;
+    std::vector<std::vector<double>> dist(n, std::vector<double>(n, kInfinity));
+    for (std::size_t i = 0; i < n; ++i) {
+        dist[i][i] = 0.0;
+    }
+    for (std::size_t u = 0; u < n; ++u) {
+        for (const auto& edge : adjacency_[u]) {
+            dist[u][edge.to] = std::min(dist[u][edge.to], edge.weight);
+        }
+    }
+    return dist;
 }
 
 std::vector<std::vector<double>> Graph::floyd_warshall() const {
-    std::vector<std::vector<double>> dist(vertex_count_,
-                                        std::vector<double>(vertex_count_, std::numeric_limits<double>::infinity()));
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        dist[i][i] = 0;
-    }
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        for (const auto& edge : vertices_[i].edges) {
-            size_t j = edge.to;
-            dist[i][j] = edge.weight;
-        }
-    }
-    for (size_t k = 0; k < vertex_count_; ++k) {
-        for (size_t i = 0; i < vertex_count_; ++i) {
-            for (size_t j = 0; j < vertex_count_; ++j) {
-                if (dist[i][k] != std::numeric_limits<double>::infinity() &&
-                    dist[k][j] != std::numeric_limits<double>::infinity()) {
-                    dist[i][j] = std::min(dist[i][j], dist[i][k] + dist[k][j]);
+    auto dist = floyd_warshall_init();
+    const std::size_t n = vertex_count_;
+
+    for (std::size_t k = 0; k < n; ++k) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (dist[i][k] == kInfinity) {
+                continue;
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                if (dist[k][j] == kInfinity) {
+                    continue;
+                }
+                const double candidate = dist[i][k] + dist[k][j];
+                if (candidate < dist[i][j]) {
+                    dist[i][j] = candidate;
                 }
             }
         }
@@ -314,147 +426,266 @@ std::vector<std::vector<double>> Graph::floyd_warshall() const {
     return dist;
 }
 
-std::vector<std::vector<double>> Graph::floyd_warshall_parallel(size_t num_threads) const {
-    std::vector<std::vector<double>> dist(vertex_count_,
-                                        std::vector<double>(vertex_count_, std::numeric_limits<double>::infinity()));
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        dist[i][i] = 0;
+std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_threads) const {
+    auto dist = floyd_warshall_init();
+    const std::size_t n = vertex_count_;
+    if (n == 0) {
+        return dist;
     }
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        for (const auto& edge : vertices_[i].edges) {
-            size_t j = edge.to;
-            dist[i][j] = edge.weight;
+
+    if (num_threads == 0) {
+        num_threads = std::thread::hardware_concurrency();
+        if (num_threads == 0) {
+            num_threads = 1;
         }
     }
-    std::vector<std::thread> threads;
-    for (size_t k = 0; k < vertex_count_; ++k) {
-        for (size_t t = 0; t < num_threads; ++t) {
-            threads.emplace_back([&, k, t]() {
-                size_t chunk_size = vertex_count_ / num_threads;
-                size_t start = t * chunk_size;
-                size_t end = (t == num_threads - 1) ? vertex_count_ : (t + 1) * chunk_size;
-                for (size_t i = start; i < end; ++i) {
-                    for (size_t j = 0; j < vertex_count_; ++j) {
-                        if (dist[i][k] != std::numeric_limits<double>::infinity() &&
-                            dist[k][j] != std::numeric_limits<double>::infinity()) {
-                            dist[i][j] = std::min(dist[i][j], dist[i][k] + dist[k][j]);
+    num_threads = std::min(num_threads, n);
+
+    // На мелких графах накладные расходы на потоки больше выигрыша.
+    constexpr std::size_t kParallelThreshold = 256;
+    if (num_threads <= 1 || n < kParallelThreshold) {
+        for (std::size_t k = 0; k < n; ++k) {
+            for (std::size_t i = 0; i < n; ++i) {
+                if (dist[i][k] == kInfinity) {
+                    continue;
+                }
+                for (std::size_t j = 0; j < n; ++j) {
+                    if (dist[k][j] == kInfinity) {
+                        continue;
+                    }
+                    const double candidate = dist[i][k] + dist[k][j];
+                    if (candidate < dist[i][j]) {
+                        dist[i][j] = candidate;
+                    }
+                }
+            }
+        }
+        return dist;
+    }
+
+    // Буферы снимка строки/столбца k переиспользуются между итерациями.
+    std::vector<double> row_k(n);
+    std::vector<double> col_k(n);
+
+#if defined(_OPENMP)
+    const auto threads = static_cast<int>(num_threads);
+#  pragma omp parallel num_threads(threads) shared(dist, row_k, col_k)
+    {
+        for (std::size_t k = 0; k < n; ++k) {
+            // Снимок строки и столбца k убирает гонку с обновлением строки k.
+#  pragma omp single
+            {
+                for (std::size_t j = 0; j < n; ++j) {
+                    row_k[j] = dist[k][j];
+                }
+                for (std::size_t i = 0; i < n; ++i) {
+                    col_k[i] = dist[i][k];
+                }
+            }
+            // У single неявный барьер: снимок готов для всех потоков.
+#  pragma omp for schedule(static)
+            for (std::ptrdiff_t idx = 0; idx < static_cast<std::ptrdiff_t>(n); ++idx) {
+                const auto i = static_cast<std::size_t>(idx);
+                if (col_k[i] == kInfinity) {
+                    continue;
+                }
+                const double dik = col_k[i];
+                for (std::size_t j = 0; j < n; ++j) {
+                    if (row_k[j] == kInfinity) {
+                        continue;
+                    }
+                    const double candidate = dik + row_k[j];
+                    if (candidate < dist[i][j]) {
+                        dist[i][j] = candidate;
+                    }
+                }
+            }
+            // У omp for неявный барьер перед следующей итерацией k.
+        }
+    }
+#else
+    std::vector<std::thread> workers;
+    workers.reserve(num_threads);
+    const std::size_t chunk = (n + num_threads - 1) / num_threads;
+    for (std::size_t k = 0; k < n; ++k) {
+        for (std::size_t j = 0; j < n; ++j) {
+            row_k[j] = dist[k][j];
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            col_k[i] = dist[i][k];
+        }
+
+        workers.clear();
+        for (std::size_t t = 0; t < num_threads; ++t) {
+            const std::size_t begin = t * chunk;
+            const std::size_t end = std::min(n, begin + chunk);
+            if (begin >= end) {
+                break;
+            }
+            workers.emplace_back([&, begin, end]() {
+                for (std::size_t i = begin; i < end; ++i) {
+                    if (col_k[i] == kInfinity) {
+                        continue;
+                    }
+                    const double dik = col_k[i];
+                    for (std::size_t j = 0; j < n; ++j) {
+                        if (row_k[j] == kInfinity) {
+                            continue;
+                        }
+                        const double candidate = dik + row_k[j];
+                        if (candidate < dist[i][j]) {
+                            dist[i][j] = candidate;
                         }
                     }
                 }
             });
         }
-        for (auto& thread : threads) {
-            thread.join();
+        for (auto& worker : workers) {
+            worker.join();
         }
-        threads.clear();
     }
+#endif
     return dist;
 }
 
-std::vector<std::bitset<64>> Graph::floyd_warshall_bitset() const {
-    std::vector<std::bitset<64>> dist(vertex_count_);
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        for (const auto& edge : vertices_[i].edges) {
-            size_t j = edge.to;
-            dist[i].set(j);
+std::vector<DynamicBitset> Graph::floyd_warshall_bitset() const {
+    const std::size_t n = vertex_count_;
+    std::vector<DynamicBitset> reach(n, DynamicBitset(n));
+
+    for (std::size_t i = 0; i < n; ++i) {
+        reach[i].set(i);
+    }
+    for (std::size_t u = 0; u < n; ++u) {
+        for (const auto& edge : adjacency_[u]) {
+            reach[u].set(edge.to);
         }
     }
-    for (size_t k = 0; k < vertex_count_; ++k) {
-        for (size_t i = 0; i < vertex_count_; ++i) {
-            if (dist[i].test(k)) {
-                dist[i] |= dist[k];
+    for (std::size_t k = 0; k < n; ++k) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (reach[i].test(k)) {
+                reach[i] |= reach[k];
             }
         }
     }
-    return dist;
+    return reach;
 }
 
-bool Graph::has_negative_cycle() const {
-    auto [distances, has_negative_cycle] = bellman_ford(0);
-    return has_negative_cycle;
-}
-
-std::vector<size_t> Graph::get_negative_cycle() const {
-    std::vector<double> distances(vertex_count_, std::numeric_limits<double>::infinity());
-    std::vector<size_t> predecessor(vertex_count_, vertex_count_);
-    distances[0] = 0;
-    size_t cycle_start = vertex_count_;
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        for (size_t u = 0; u < vertex_count_; ++u) {
-            for (const auto& edge : vertices_[u].edges) {
-                size_t v = edge.to;
-                if (distances[u] != std::numeric_limits<double>::infinity() &&
-                    distances[u] + edge.weight < distances[v]) {
-                    distances[v] = distances[u] + edge.weight;
-                    predecessor[v] = u;
-                    if (i == vertex_count_ - 1) {
-                        cycle_start = v;
-                    }
-                }
-            }
-        }
-    }
-    if (cycle_start == vertex_count_) {
-        return {}; // Отрицательный цикл не найден
-    }
-    std::vector<bool> visited(vertex_count_, false);
-    std::vector<size_t> cycle;
-    size_t current = cycle_start;
-    while (!visited[current]) {
-        visited[current] = true;
-        cycle.push_back(current);
-        current = predecessor[current];
-    }
-    auto it = std::find(cycle.begin(), cycle.end(), current);
-    cycle.erase(cycle.begin(), it);
-    std::reverse(cycle.begin(), cycle.end());
-    return cycle;
-}
+// ---------------------------------------------------------------------------
+// Загрузка и экспорт
+// ---------------------------------------------------------------------------
 
 void Graph::load_from_csv(const std::string& filename) {
     std::ifstream file(filename);
     if (!file.is_open()) {
-        throw std::runtime_error("Could not open file: " + filename);
+        throw std::runtime_error("could not open file: " + filename);
     }
+
+    std::vector<Edge> edges;
+    std::size_t max_index = 0;
+    bool has_edges = false;
     std::string line;
+    std::size_t line_no = 0;
+
     while (std::getline(file, line)) {
-        std::istringstream iss(line);
-        size_t from, to;
-        double weight;
-        if (iss >> from >> to >> weight) {
-            Edge edge{from, to, weight};
-            add_edge(edge);
+        ++line_no;
+        const std::string trimmed = trim_left(line);
+        if (trimmed.empty() || trimmed[0] == '#') {
+            continue;
         }
+        std::istringstream iss(trimmed);
+        std::size_t from = 0;
+        std::size_t to = 0;
+        double weight = 0.0;
+        if (!(iss >> from >> to >> weight)) {
+            throw std::invalid_argument("malformed CSV at line " + std::to_string(line_no));
+        }
+        require_finite_weight(weight);
+        edges.push_back({from, to, weight});
+        max_index = std::max({max_index, from, to});
+        has_edges = true;
+    }
+
+    if (has_edges && max_index > kMaxLoadedVertexIndex) {
+        throw std::invalid_argument("vertex index in file is too large");
+    }
+    const std::size_t required = has_edges ? max_index + 1 : 0;
+    while (vertex_count_ < required) {
+        add_vertex();
+    }
+    for (const auto& edge : edges) {
+        add_edge(edge);
     }
 }
 
 void Graph::load_from_json(const std::string& filename) {
     std::ifstream file(filename);
     if (!file.is_open()) {
-        throw std::runtime_error("Could not open file: " + filename);
+        throw std::runtime_error("could not open file: " + filename);
     }
-    json j;
-    file >> j;
-    for (const auto& edge : j["edges"]) {
-        Edge e{edge["from"], edge["to"], edge["weight"]};
-        add_edge(e);
+
+    nlohmann::json document;
+    try {
+        file >> document;
+    } catch (const nlohmann::json::exception& error) {
+        throw std::invalid_argument(std::string("invalid JSON: ") + error.what());
+    }
+
+    const nlohmann::json* items = nullptr;
+    if (document.is_array()) {
+        items = &document;
+    } else if (document.is_object() && document.contains("edges")) {
+        items = &document.at("edges");
+    } else {
+        throw std::invalid_argument("JSON must be an array or contain an \"edges\" array");
+    }
+
+    std::vector<Edge> edges;
+    std::size_t max_index = 0;
+    bool has_edges = false;
+    for (const auto& item : *items) {
+        try {
+            Edge edge{item.at("from").get<std::size_t>(),
+                      item.at("to").get<std::size_t>(),
+                      item.at("weight").get<double>()};
+            require_finite_weight(edge.weight);
+            edges.push_back(edge);
+            max_index = std::max({max_index, edge.from, edge.to});
+            has_edges = true;
+        } catch (const nlohmann::json::exception& error) {
+            throw std::invalid_argument(std::string("invalid edge entry: ") + error.what());
+        }
+    }
+
+    if (has_edges && max_index > kMaxLoadedVertexIndex) {
+        throw std::invalid_argument("vertex index in file is too large");
+    }
+    const std::size_t required = has_edges ? max_index + 1 : 0;
+    while (vertex_count_ < required) {
+        add_vertex();
+    }
+    for (const auto& edge : edges) {
+        add_edge(edge);
     }
 }
 
 std::string Graph::to_dot() const {
-    std::stringstream ss;
-    ss << "digraph G {\n";
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        ss << "  " << i << ";\n";
+    std::ostringstream out;
+    out << "digraph G {\n";
+    for (std::size_t i = 0; i < vertex_count_; ++i) {
+        out << "  " << i << ";\n";
     }
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        for (const auto& edge : vertices_[i].edges) {
-            ss << "  " << i << " -> " << edge.to << " [label=\"" << edge.weight << "\"];\n";
+    for (std::size_t u = 0; u < vertex_count_; ++u) {
+        for (const auto& edge : adjacency_[u]) {
+            out << "  " << u << " -> " << edge.to << " [label=\"" << edge.weight << "\"];\n";
         }
     }
-    ss << "}";
-    return ss.str();
+    out << "}\n";
+    return out.str();
 }
+
+// ---------------------------------------------------------------------------
+// Кэширование
+// ---------------------------------------------------------------------------
 
 void Graph::enable_caching(bool enable) {
     caching_enabled_ = enable;
@@ -465,63 +696,139 @@ void Graph::enable_caching(bool enable) {
 
 void Graph::clear_cache() {
     distance_cache_.clear();
-    path_cache_.clear();
 }
 
-void Graph::reserve(size_t vertices, size_t edges) {
-    vertices_.reserve(vertices);
-    for (auto& vertex : vertices_) {
-        vertex.edges.reserve(edges / vertices);
+// ---------------------------------------------------------------------------
+// Предвыделение памяти
+// ---------------------------------------------------------------------------
+
+void Graph::reserve(std::size_t vertices, std::size_t edges) {
+    adjacency_.reserve(vertices);
+    if (vertices == 0) {
+        return;
+    }
+    const std::size_t per_vertex = edges / vertices;
+    for (auto& edges_of_vertex : adjacency_) {
+        edges_of_vertex.reserve(per_vertex);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Статистика
+// ---------------------------------------------------------------------------
 
 GraphStats Graph::get_stats() const {
-    return stats_;
-}
-
-void Graph::update_stats() const {
-    stats_.max_degree = 0;
-    stats_.avg_degree = 0;
-    stats_.connected_components = 0;
-    stats_.is_connected = false;
-    size_t total_degree = 0;
-    for (const auto& vertex : vertices_) {
-        stats_.max_degree = std::max(stats_.max_degree, vertex.degree);
-        total_degree += vertex.degree;
+    GraphStats stats;
+    const std::size_t n = vertex_count_;
+    if (n == 0) {
+        return stats;
     }
-    stats_.avg_degree = static_cast<double>(total_degree) / vertex_count_;
-    std::vector<bool> visited(vertex_count_, false);
-    std::function<void(size_t)> dfs = [&](size_t v) {
-        visited[v] = true;
-        for (const auto& edge : vertices_[v].edges) {
-            size_t u = edge.to;
-            if (!visited[u]) {
-                dfs(u);
+
+    std::size_t total_degree = 0;
+    for (const auto& edges : adjacency_) {
+        stats.max_degree = std::max(stats.max_degree, edges.size());
+        total_degree += edges.size();
+    }
+    stats.avg_degree = static_cast<double>(total_degree) / static_cast<double>(n);
+
+    // Слабая связность: рёбра трактуются как неориентированные.
+    std::vector<std::vector<std::size_t>> undirected(n);
+    for (std::size_t u = 0; u < n; ++u) {
+        for (const auto& edge : adjacency_[u]) {
+            undirected[u].push_back(edge.to);
+            undirected[edge.to].push_back(u);
+        }
+    }
+
+    std::vector<bool> visited(n, false);
+    std::size_t components = 0;
+    for (std::size_t start = 0; start < n; ++start) {
+        if (visited[start]) {
+            continue;
+        }
+        ++components;
+        std::vector<std::size_t> stack{start};
+        visited[start] = true;
+        while (!stack.empty()) {
+            const std::size_t vertex = stack.back();
+            stack.pop_back();
+            for (const std::size_t neighbor : undirected[vertex]) {
+                if (!visited[neighbor]) {
+                    visited[neighbor] = true;
+                    stack.push_back(neighbor);
+                }
             }
         }
-    };
-    dfs(0);
-    stats_.is_connected = std::all_of(visited.begin(), visited.end(), [](bool v) { return v; });
-    std::fill(visited.begin(), visited.end(), false);
-    for (size_t i = 0; i < vertex_count_; ++i) {
-        if (!visited[i]) {
-            dfs(i);
-            ++stats_.connected_components;
+    }
+
+    stats.connected_components = components;
+    stats.is_connected = (components == 1);
+    return stats;
+}
+
+// ---------------------------------------------------------------------------
+// Профилирование
+// ---------------------------------------------------------------------------
+
+std::size_t Graph::get_current_memory_usage() const {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(),
+                             reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                             sizeof(counters)) != 0) {
+        return static_cast<std::size_t>(counters.WorkingSetSize);
+    }
+    return 0;
+#elif defined(__linux__)
+    std::ifstream statm("/proc/self/statm");
+    std::size_t total_pages = 0;
+    std::size_t resident_pages = 0;
+    if (statm >> total_pages >> resident_pages) {
+        const long page_size = ::sysconf(_SC_PAGESIZE);
+        if (page_size > 0) {
+            return resident_pages * static_cast<std::size_t>(page_size);
         }
     }
+    return 0;
+#else
+    // На прочих платформах замера нет: возвращаем 0, это не «нулевая память».
+    return 0;
+#endif
+}
+
+ProfilingResult Graph::profile_operation(const std::string& name,
+                                         const std::function<void()>& operation) const {
+    const auto start_time = std::chrono::steady_clock::now();
+    const std::size_t start_memory = get_current_memory_usage();
+    operation();
+    const auto end_time = std::chrono::steady_clock::now();
+    const std::size_t end_memory = get_current_memory_usage();
+
+    const std::size_t memory_delta =
+        end_memory > start_memory ? end_memory - start_memory : 0;
+    ProfilingResult result{
+        name,
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end_time - start_time),
+        memory_delta,
+    };
+    profiling_results_.push_back(result);
+    ++total_operations_;
+    peak_memory_delta_ = std::max(peak_memory_delta_, memory_delta);
+    return result;
 }
 
 PerformanceStats Graph::get_performance_stats() const {
     PerformanceStats stats;
     stats.operation_times = profiling_results_;
     stats.total_operations = total_operations_;
-    stats.peak_memory_usage = peak_memory_usage_;
+    stats.peak_memory_delta = peak_memory_delta_;
     if (!profiling_results_.empty()) {
-        double total_duration = 0;
+        long double total_ns = 0.0;
         for (const auto& result : profiling_results_) {
-            total_duration += std::chrono::duration<double>(result.duration).count();
+            total_ns += static_cast<long double>(result.duration.count());
         }
-        stats.average_memory_usage = total_duration / profiling_results_.size();
+        stats.average_duration_ns =
+            static_cast<double>(total_ns / static_cast<long double>(profiling_results_.size()));
     }
     return stats;
 }
@@ -529,48 +836,7 @@ PerformanceStats Graph::get_performance_stats() const {
 void Graph::reset_performance_stats() {
     profiling_results_.clear();
     total_operations_ = 0;
-    peak_memory_usage_ = 0;
+    peak_memory_delta_ = 0;
 }
 
-void Graph::update_cache_entry(size_t from, size_t to, double distance) const {
-    if (!caching_enabled_) return;
-    
-    if (distance_cache_.size() <= from) {
-        distance_cache_.resize(from + 1);
-    }
-    if (distance_cache_[from].size() <= to) {
-        distance_cache_[from].resize(to + 1);
-    }
-    
-    distance_cache_[from][to] = {
-        distance,
-        std::chrono::steady_clock::now()
-    };
-}
-
-void Graph::resize_adjacency_masks() {
-    for (auto& vertex : vertices_) {
-        vertex.adjacency_mask.resize(vertex_count_, false);
-    }
-}
-
-ProfilingResult Graph::profile_operation(const std::string& name, std::function<void()> operation) const {
-    auto start_time = std::chrono::steady_clock::now();
-    size_t start_memory = get_current_memory_usage();
-    operation();
-    auto end_time = std::chrono::steady_clock::now();
-    size_t end_memory = get_current_memory_usage();
-    ProfilingResult result{
-        name,
-        std::chrono::duration_cast<std::chrono::nanoseconds>(end_time - start_time),
-        end_memory > start_memory ? end_memory - start_memory : 0
-    };
-    profiling_results_.push_back(result);
-    ++total_operations_;
-    peak_memory_usage_ = std::max(peak_memory_usage_, end_memory);
-    return result;
-}
-
-} // namespace routing
-
-
+}  // namespace routing
