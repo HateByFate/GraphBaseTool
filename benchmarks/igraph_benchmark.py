@@ -1,6 +1,4 @@
-import igraph
 import time
-import psutil
 import os
 import sys
 import json
@@ -8,6 +6,13 @@ import random
 import gc
 import threading
 import queue
+
+try:
+    import igraph
+    import psutil
+except ImportError as exc:  # нет зависимости — пропускаем сравнение, не падаем
+    sys.stderr.write(f"[igraph_benchmark] skipped: {exc}\n")
+    sys.exit(0)
 
 # Устанавливаем кодировку для вывода
 if sys.stdout.encoding != 'utf-8':

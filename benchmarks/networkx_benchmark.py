@@ -1,6 +1,4 @@
-import networkx as nx
 import time
-import psutil
 import os
 import sys
 import json
@@ -8,6 +6,13 @@ import gc
 import random
 import threading
 import queue
+
+try:
+    import networkx as nx
+    import psutil
+except ImportError as exc:  # нет зависимости — пропускаем сравнение, не падаем
+    sys.stderr.write(f"[networkx_benchmark] skipped: {exc}\n")
+    sys.exit(0)
 
 # Устанавливаем кодировку для вывода
 if sys.stdout.encoding != 'utf-8':

@@ -1,318 +1,314 @@
-import os
-import sys
-import json
-import time
-import subprocess
+#!/usr/bin/env python3
+"""Оркестратор бенчмарков GraphBaseTool.
+
+Запускает C++-бенчмарки (``performance_test``, ``boost_benchmark``) и, если
+установлены зависимости, Python-сравнения (``networkx``, ``igraph``). Собирает
+строки JSON, пишет ``benchmark_results.json`` / ``benchmark_results.md`` и,
+если есть ``matplotlib``, графики.
+
+Работает на Linux и Windows. Тяжёлые зависимости нужны только для графиков;
+текстовый отчёт собирается на stdlib. Отсутствующие библиотеки/бинарники
+пропускаются с предупреждением, а не роняют весь прогон.
+"""
+from __future__ import annotations
+
 import argparse
-from pathlib import Path
-import matplotlib.pyplot as plt
-import numpy as np
-from tqdm import tqdm
-import pandas as pd
-import seaborn as sns
-import locale
-import shutil
-import glob
-from datetime import datetime
+import json
+import os
+import subprocess
+import sys
 from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
 
-# Устанавливаем кодировку для вывода
-sys.stdout.reconfigure(encoding='utf-8')
-plt.rcParams['font.family'] = 'DejaVu Sans'  # Шрифт с поддержкой кириллицы
+# Имя библиотеки по имени скрипта/бинарника.
+LIBRARY_BY_SCRIPT = {
+    "performance_test": "GraphBaseTool",
+    "boost_benchmark": "boost_benchmark",
+    "networkx_benchmark": "networkx",
+    "igraph_benchmark": "igraph",
+}
 
-def find_executable(name, root_dir):
-    """Ищет исполняемый файл в различных возможных местах."""
-    possible_paths = [
-        os.path.join(root_dir, "build", "bin", "Release", name),
-        os.path.join(root_dir, "build", "Release", name),
-        os.path.join(root_dir, "build", name),
-        os.path.join(root_dir, name)
+# Канонические имена для отчёта.
+LIBRARY_ALIASES = {
+    "performance_test": "GraphBaseTool",
+    "graphbasetool": "GraphBaseTool",
+    "boost_benchmark": "boost_benchmark",
+    "boost": "boost_benchmark",
+    "networkx": "networkx",
+    "igraph": "igraph",
+}
+
+
+def executable_candidates(base_name: str, root: Path):
+    """Где искать собранный бинарник: build/bin (наш вывод), затем Windows-раскладки."""
+    suffix = ".exe" if os.name == "nt" else ""
+    name = base_name + suffix
+    return [
+        root / "build" / "bin" / name,
+        root / "build" / "bin" / "Release" / name,
+        root / "build" / "Release" / name,
+        root / "build" / name,
+        root / name,
     ]
-    
-    for path in possible_paths:
-        if os.path.exists(path):
+
+
+def find_executable(base_name: str, root: Path):
+    for path in executable_candidates(base_name, root):
+        if path.is_file():
             return path
     return None
 
-def executable_name(base_name):
-    return f"{base_name}.exe" if os.name == "nt" else base_name
 
-def run_benchmark(script_path, root_dir):
-    """Запускает бенчмарк и возвращает его результаты."""
-    print(f"\nЗапуск бенчмарка для {script_path}...")
-    
-    # Определяем тип бенчмарка и имя библиотеки
-    if script_path.endswith('.cpp') or script_path.endswith('.exe'):
-        # Для C++ бенчмарков ищем исполняемый файл
-        if script_path.endswith('.cpp'):
-            exe_name = executable_name(os.path.splitext(os.path.basename(script_path))[0])
-            exe_path = find_executable(exe_name, root_dir)
-            library_name = os.path.splitext(os.path.basename(script_path))[0]
-        else:
-            exe_path = script_path
-            library_name = os.path.splitext(os.path.basename(script_path))[0]
-            
-        if not exe_path or not os.path.exists(exe_path):
-            print(f"Ошибка при выполнении {script_path}: Не найден исполняемый файл. Сначала соберите проект.")
-            return None
-            
+def run_cpp_benchmark(cpp_path: Path, root: Path):
+    stem = cpp_path.stem
+    exe = find_executable(stem, root)
+    if exe is None:
+        print(f"[skip] {cpp_path.name}: бинарник не найден (сначала соберите проект)")
+        return None
+    try:
+        result = subprocess.run(
+            [str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=1800
+        )
+    except Exception as exc:  # noqa: BLE001 - хотим пропустить любой сбой запуска
+        print(f"[skip] {cpp_path.name}: {exc}")
+        return None
+    if result.returncode != 0:
+        print(f"[skip] {cpp_path.name}: код возврата {result.returncode}")
+        if result.stderr.strip():
+            print(result.stderr.strip())
+        return None
+    return result.stdout, LIBRARY_BY_SCRIPT.get(stem, stem)
+
+
+def run_py_benchmark(py_path: Path):
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        result = subprocess.run(
+            [sys.executable, str(py_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=3600,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[skip] {py_path.name}: {exc}")
+        return None
+    if result.returncode != 0:
+        print(f"[skip] {py_path.name}: код возврата {result.returncode}")
+        if result.stderr.strip():
+            print(result.stderr.strip().splitlines()[-1])
+        return None
+    library = LIBRARY_BY_SCRIPT.get(py_path.stem, py_path.stem)
+    return result.stdout, library
+
+
+def parse_rows(stdout: str, default_library: str):
+    rows = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
         try:
-            # Запускаем исполняемый файл и получаем вывод
-            result = subprocess.run(f'"{exe_path}"', shell=True, capture_output=True, text=True, encoding='utf-8')
-            if result.returncode != 0:
-                print(f"Ошибка при выполнении {script_path}: {result.stderr}")
-                return None
-            return result.stdout, library_name
-        except Exception as e:
-            print(f"Ошибка при выполнении {script_path}: {str(e)}")
-            return None
-    else:
-        # Для Python скриптов
-        try:
-            # Устанавливаем переменные окружения для корректной работы с кодировкой
-            env = os.environ.copy()
-            env['PYTHONIOENCODING'] = 'utf-8'
-            result = subprocess.run(f'"{sys.executable}" "{script_path}"', shell=True, capture_output=True, text=True, encoding='utf-8', env=env)
-            if result.returncode != 0:
-                print(f"Ошибка при выполнении {script_path}: {result.stderr}")
-                return None
-            library_name = os.path.splitext(os.path.basename(script_path))[0].replace('_benchmark', '')
-            return result.stdout, library_name
-        except Exception as e:
-            print(f"Ошибка при выполнении {script_path}: {str(e)}")
-            return None
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        row.setdefault("library", default_library)
+        rows.append(row)
+    return rows
 
-def main():
-    parser = argparse.ArgumentParser(description='Запуск бенчмарков')
-    parser.add_argument('--root-dir', type=str, help='Корневая директория проекта')
-    args = parser.parse_args()
-    
-    # Определяем корневую директорию
-    root_dir = args.root_dir if args.root_dir else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    print(f"[DEBUG] Найден корень проекта: {root_dir}")
-    
-    # Создаем директорию для результатов
-    results_dir = os.path.join(root_dir, "results")
-    if not os.path.exists(results_dir):
-        os.makedirs(results_dir)
-    print(f"[DEBUG] Создана директория для результатов: {results_dir}")
-    
-    # Список бенчмарков
-    benchmarks = [
-        os.path.join(root_dir, "benchmarks", "networkx_benchmark.py"),
-        os.path.join(root_dir, "benchmarks", "igraph_benchmark.py"),
-        os.path.join(root_dir, "benchmarks", "boost_benchmark.cpp"),
-        os.path.join(root_dir, "benchmarks", "performance_test.cpp")
-    ]
-    
-    # Инициализирую словарь operations перед использованием
-    operations = {}
 
-    # Добавляю проверку на наличие данных для параллельного алгоритма Флойда-Уоршелла
-    if 'floyd_warshall_parallel' not in operations:
-        operations['floyd_warshall_parallel'] = []
+def normalize_lib(name: str) -> str:
+    key = str(name).lower()
+    return LIBRARY_ALIASES.get(key, str(name))
 
-    # Проверяю, что все бенчмарки для параллельного алгоритма Флойда-Уоршелла включены
-    if 'performance_test.cpp' not in benchmarks:
-        benchmarks.append(os.path.join(root_dir, 'benchmarks', 'performance_test.cpp'))
-    
-    # Запускаем бенчмарки
-    results = []
-    print("\nНачинаем выполнение бенчмарков...")
-    with tqdm(total=len(benchmarks), desc="Выполнение бенчмарков", bar_format='{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]') as pbar:
-        for script in benchmarks:
-            output = run_benchmark(script, root_dir)
-            if output:
-                output_text, library_name = output
-                try:
-                    # Парсим JSON из вывода
-                    for line in output_text.strip().split('\n'):
-                        if line.strip():
-                            try:
-                                result = json.loads(line)
-                                result['library'] = library_name
-                                results.append(result)
-                            except json.JSONDecodeError as e:
-                                print(f"Ошибка при парсинге строки: {line}")
-                                print(f"Ошибка: {str(e)}")
-                except Exception as e:
-                    print(f"Ошибка при обработке результатов {script}: {str(e)}")
-            pbar.update(1)
-    
-    if not results:
-        print("Нет результатов для анализа")
-        return
-    
-    print("\nОбработка результатов...")
-    
-    # Сохраняем результаты
-    results_file = os.path.join(results_dir, "benchmark_results.json")
-    with open(results_file, 'w', encoding='utf-8') as f:
-        json.dump(results, f, indent=2)
-    
-    # Создаем графики
-    print("Создание графиков...")
-    create_plots(results, results_dir)
-    
-    # Создаем отчет
-    print("Создание отчета...")
-    create_report(results, results_dir)
-    
-    print("\nРезультаты сохранены в директории 'results':")
-    print(f"- {results_file}")
-    print(f"- {os.path.join(results_dir, 'benchmark_time_ms.png')}")
-    print(f"- {os.path.join(results_dir, 'benchmark_memory_mb.png')}")
-    print(f"- {os.path.join(results_dir, 'benchmark_results.md')}")
 
-def create_plots(results, results_dir):
-    """Создает графики на основе результатов."""
-    # Группируем результаты по операциям
-    operations = {}
-    for result in results:
-        op = result['operation']
-        if op not in operations:
-            operations[op] = []
-        operations[op].append(result)
-    
-    # Создаем график времени выполнения
-    plt.figure(figsize=(12, 6))
-    for op, data in operations.items():
-        sizes = [d['size'] for d in data if 'time_ms' in d]
-        times = [d['time_ms'] for d in data if 'time_ms' in d]
-        if sizes and times:  # Проверяем, что есть данные для построения
-            plt.plot(sizes, times, marker='o', label=op)
-    plt.xlabel('Размер графа')
-    plt.ylabel('Время (мс)')
-    plt.title('Время выполнения операций')
-    plt.legend()
-    plt.grid(True)
-    plt.savefig(os.path.join(results_dir, 'benchmark_time_ms.png'))
-    plt.close()
-    
-    # Создаем график использования памяти
-    plt.figure(figsize=(12, 6))
-    for op, data in operations.items():
-        sizes = [d['size'] for d in data if 'memory_mb' in d]
-        memory = [d['memory_mb'] for d in data if 'memory_mb' in d]
-        if sizes and memory:  # Проверяем, что есть данные для построения
-            plt.plot(sizes, memory, marker='o', label=op)
-    plt.xlabel('Размер графа')
-    plt.ylabel('Память (МБ)')
-    plt.title('Использование памяти')
-    plt.legend()
-    plt.grid(True)
-    plt.savefig(os.path.join(results_dir, 'benchmark_memory_mb.png'))
-    plt.close()
-
-def get_russian_op_name(op):
+def russian_op_name(op: str) -> str:
     mapping = {
-        'graph_creation': 'Создание графа',
-        'dijkstra': 'Алгоритм Дейкстры',
-        'a_star': 'Алгоритм A*',
-        'floyd_warshall': 'Алгоритм Флойда-Уоршелла',
-        'floyd_warshall_parallel': 'Параллельный Флойд-Уоршелл',
-        'negative_cycle': 'Поиск отрицательных циклов',
-        'memory_profile': 'Профилирование памяти',
+        "graph_creation": "Создание графа",
+        "dijkstra": "Алгоритм Дейкстры",
+        "dijkstra_optimized": "Дейкстра (optimized)",
+        "a_star": "Алгоритм A*",
+        "a_star_optimized": "A* (optimized)",
+        "bellman_ford": "Алгоритм Беллмана-Форда",
+        "floyd_warshall": "Алгоритм Флойда-Уоршелла",
+        "floyd_warshall_parallel": "Параллельный Флойд-Уоршелл",
+        "negative_cycle": "Поиск отрицательных циклов",
+        "memory_profile": "Профилирование памяти",
     }
     return mapping.get(op, op)
 
-def create_report(results, results_dir):
-    """Создает отчет в формате Markdown по строгому шаблону пользователя."""
-    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    report = f"# Результаты бенчмарков\n\nВремя выполнения: {current_time}\n\n"
 
-    # Операции и порядок
-    op_order = [
-        'graph_creation',
-        'dijkstra',
-        'a_star',
-        'floyd_warshall',
-        'floyd_warshall_parallel',
-        'negative_cycle'
-    ]
-    op_libs = {
-        'graph_creation': ['networkx', 'boost_benchmark', 'igraph', 'GraphBaseTool'],
-        'dijkstra': ['boost_benchmark', 'GraphBaseTool', 'networkx', 'igraph'],
-        'a_star': ['boost_benchmark', 'GraphBaseTool', 'networkx', 'igraph'],
-        'floyd_warshall': ['boost_benchmark', 'igraph', 'GraphBaseTool', 'networkx'],
-        'floyd_warshall_parallel': ['GraphBaseTool'],
-        'negative_cycle': ['GraphBaseTool'],
-    }
-    sizes = [100, 200, 500, 1000]
-    size_to_edges = {100: 200, 200: 400, 500: 1000, 1000: 2000}
-
-    def norm_lib(lib):
-        if lib.lower() in ['performance_test', 'graphbasetool']:
-            return 'GraphBaseTool'
-        if lib.lower() in ['boost_benchmark', 'boost']:
-            return 'boost_benchmark'
-        if lib.lower() in ['networkx']:
-            return 'networkx'
-        if lib.lower() in ['igraph']:
-            return 'igraph'
-        return lib
+def create_report(results, out_dir: Path):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = ["# Результаты бенчмарков", "", f"Время выполнения: {now}", ""]
 
     grouped = defaultdict(lambda: defaultdict(dict))
-    for r in results:
-        op = r['operation']
-        size = r['size']
-        lib = norm_lib(r.get('library', 'Unknown'))
-        grouped[op][size][lib] = r
+    op_order = []
+    for row in results:
+        op = row.get("operation", "?")
+        if op not in op_order:
+            op_order.append(op)
+        size = row.get("size")
+        lib = normalize_lib(row.get("library", "Unknown"))
+        grouped[op][size][lib] = row
+
+    sizes = sorted(
+        {row.get("size") for row in results if isinstance(row.get("size"), int)}
+    )
 
     for op in op_order:
-        report += f"## {get_russian_op_name(op)}\n\n"
+        lines.append(f"## {russian_op_name(op)}")
+        lines.append("")
         for size in sizes:
-            report += f"### Граф с {size} вершинами\n\n"
-            report += "| {:<15} | {:<12} | {:<12} | {:<12} | {:<12} |\n".format(
-                "Библиотека", "Вершины", "Рёбра", "Время (мс)", "Память (МБ)")
-            report += "|{:-<17}|{:-<14}|{:-<14}|{:-<14}|{:-<14}|\n".format('', '', '', '', '')
-            
-            # Получаем все результаты для текущей операции и размера
-            current_results = []
-            for lib in op_libs[op]:
-                res = grouped[op][size].get(lib)
-                if res:
-                    current_results.append((lib, res))
-            
-            # Сортируем по времени выполнения, если оно есть
-            current_results.sort(key=lambda x: x[1].get('time_ms', float('inf')))
-            
-            # Выводим результаты
-            for lib, res in current_results:
-                time_ms = res.get('time_ms', 0)
-                memory_mb = res.get('memory_mb', 0)
-                report += "| {:<15} | {:<12} | {:<12} | {:<12.2f} | {:<12.2f} |\n".format(
-                    lib, size, size_to_edges[size], time_ms, memory_mb
+            libs = grouped[op].get(size)
+            if not libs:
+                continue
+            edges = next(
+                (r.get("edges") for r in libs.values() if r.get("edges") is not None),
+                None,
+            )
+            lines.append(f"### Граф с {size} вершинами")
+            lines.append("")
+            lines.append("| Библиотека | Вершины | Рёбра | Время (мс) | Память (МБ) |")
+            lines.append("|---|---|---|---|---|")
+            for lib, res in sorted(
+                libs.items(), key=lambda kv: kv[1].get("time_ms", float("inf"))
+            ):
+                time_txt = f"{res['time_ms']:.2f}" if "time_ms" in res else "-"
+                mem_txt = f"{res['memory_mb']:.2f}" if "memory_mb" in res else "-"
+                lines.append(
+                    f"| {lib} | {size} | {edges if edges is not None else '-'} "
+                    f"| {time_txt} | {mem_txt} |"
                 )
-            
-            # Добавляем библиотеки без результатов
-            missing_libs = set(op_libs[op]) - {lib for lib, _ in current_results}
-            for lib in missing_libs:
-                report += "| {:<15} | {:<12} | {:<12} | {:<12} | {:<12} |\n".format(
-                    lib, size, size_to_edges[size], '-', '-')
-            
-            report += "\n"
+            lines.append("")
 
-    with open(os.path.join(results_dir, 'benchmark_results.md'), 'w', encoding='utf-8') as f:
-        f.write(report)
+    report_path = out_dir / "benchmark_results.md"
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
 
-def cleanup_old_files():
-    """Удаляет старые файлы результатов"""
-    files_to_remove = [
-        os.path.join(root_dir, 'benchmark_results.csv'),
-        os.path.join(root_dir, 'benchmark_results.md'),
-        os.path.join(root_dir, 'benchmark_time_ms.png'),
-        os.path.join(root_dir, 'benchmark_memory_mb.png'),
-        os.path.join(root_dir, 'run_benchmarks.ps1')
-    ]
-    
-    for file in files_to_remove:
-        if os.path.exists(file):
-            try:
-                os.remove(file)
-                print(f"Удален файл: {file}")
-            except Exception as e:
-                print(f"Ошибка при удалении файла {file}: {str(e)}")
+
+def create_plots(results, out_dir: Path):
+    """Графики опциональны: без matplotlib просто пропускаем."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("[skip] matplotlib не установлен: графики пропущены")
+        return
+
+    plt.rcParams["font.family"] = "DejaVu Sans"
+
+    operations = defaultdict(list)
+    for row in results:
+        operations[row.get("operation", "?")].append(row)
+
+    for metric, ylabel, filename in (
+        ("time_ms", "Время (мс)", "benchmark_time_ms.png"),
+        ("memory_mb", "Память (МБ)", "benchmark_memory_mb.png"),
+    ):
+        plt.figure(figsize=(12, 6))
+        plotted = False
+        for op, data in operations.items():
+            points = [(d["size"], d[metric]) for d in data if metric in d and "size" in d]
+            if not points:
+                continue
+            points.sort()
+            xs, ys = zip(*points)
+            plt.plot(xs, ys, marker="o", label=op)
+            plotted = True
+        if not plotted:
+            plt.close()
+            continue
+        plt.xlabel("Размер графа")
+        plt.ylabel(ylabel)
+        plt.title(f"{ylabel}: операции")
+        plt.legend()
+        plt.grid(True)
+        plt.tight_layout()
+        plt.savefig(out_dir / filename)
+        plt.close()
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Запуск бенчмарков GraphBaseTool")
+    parser.add_argument(
+        "--root-dir",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="корень проекта (по умолчанию — родитель каталога benchmarks)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="каталог результатов (по умолчанию <root>/results)",
+    )
+    parser.add_argument(
+        "--skip-external",
+        action="store_true",
+        help="не запускать внешние Python-бенчмарки (networkx/igraph)",
+    )
+    parser.add_argument("--no-plots", action="store_true", help="не строить графики")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    root = args.root_dir.resolve()
+    out_dir = (args.out_dir or (root / "results")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Корень проекта: {root}")
+    print(f"Каталог результатов: {out_dir}")
+
+    bench_dir = root / "benchmarks"
+    targets = []
+    if not args.skip_external:
+        targets += [bench_dir / "networkx_benchmark.py", bench_dir / "igraph_benchmark.py"]
+    targets += [bench_dir / "boost_benchmark.cpp", bench_dir / "performance_test.cpp"]
+
+    results = []
+    for target in targets:
+        if not target.is_file():
+            print(f"[skip] нет файла {target.name}")
+            continue
+        output = (
+            run_cpp_benchmark(target, root)
+            if target.suffix == ".cpp"
+            else run_py_benchmark(target)
+        )
+        if output is None:
+            continue
+        stdout, library = output
+        rows = parse_rows(stdout, library)
+        if not rows:
+            print(f"[skip] {target.name}: нет результатов (зависимость не установлена?)")
+            continue
+        print(f"[ok] {target.name}: {len(rows)} строк")
+        results.extend(rows)
+
+    if not results:
+        print("Нет результатов: соберите проект и/или установите зависимости.")
+        return 1
+
+    results_path = out_dir / "benchmark_results.json"
+    results_path.write_text(
+        json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    report_path = create_report(results, out_dir)
+    if not args.no_plots:
+        create_plots(results, out_dir)
+
+    print("Готово:")
+    print(f"  {results_path}")
+    print(f"  {report_path}")
+    return 0
+
 
 if __name__ == "__main__":
-    main() 
+    sys.exit(main())
