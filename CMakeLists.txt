@@ -1,133 +1,198 @@
-# Добавляем поддержку vcpkg (эта строка должна быть в самом начале)
-if(DEFINED ENV{VCPKG_ROOT})
-    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE STRING "Vcpkg toolchain file")
-    set(CMAKE_PREFIX_PATH "$ENV{VCPKG_ROOT}/installed/x64-windows")
+cmake_minimum_required(VERSION 3.20)
+project(GraphBaseTool VERSION 2.0.0 LANGUAGES CXX)
+
+include(GNUInstallDirs)
+
+if(PROJECT_IS_TOP_LEVEL)
+    set(GRAPHBASE_TESTS_DEFAULT ON)
+    set(GRAPHBASE_BENCHMARKS_DEFAULT ON)
 else()
-    set(CMAKE_TOOLCHAIN_FILE "C:/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE STRING "Vcpkg toolchain file")
-    set(CMAKE_PREFIX_PATH "C:/vcpkg/installed/x64-windows")
+    set(GRAPHBASE_TESTS_DEFAULT OFF)
+    set(GRAPHBASE_BENCHMARKS_DEFAULT OFF)
 endif()
 
-# Включаем поддержку манифеста vcpkg
-set(VCPKG_MANIFEST_MODE ON)
+option(GRAPHBASE_BUILD_TESTS "Build Catch2 unit tests" ${GRAPHBASE_TESTS_DEFAULT})
+option(GRAPHBASE_BUILD_BENCHMARKS "Build benchmark executables" ${GRAPHBASE_BENCHMARKS_DEFAULT})
+option(GRAPHBASE_ENABLE_NATIVE "Enable -march=native (not portable)" OFF)
+option(GRAPHBASE_USE_OPENMP "Use OpenMP for parallel Floyd-Warshall when available" ON)
 
-cmake_minimum_required(VERSION 3.15)
-project(GraphBaseTool VERSION 1.0.0 LANGUAGES CXX)
+# Глобальные настройки не должны переопределять родительский проект при
+# подключении через add_subdirectory/FetchContent.
+if(PROJECT_IS_TOP_LEVEL)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
-# Устанавливаем стандарт C++
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    endif()
+endif()
 
-# Включаем генерацию compile_commands.json
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# Устанавливаем пути для выходных файлов
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-
-# Включаем оптимизации
+# --- Общие предупреждения ---
+set(GRAPHBASE_WARNING_FLAGS)
 if(MSVC)
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /GL /Gy /Gw")
-    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} /LTCG")
-    # Отключаем проверки времени выполнения
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /MD")
+    list(APPEND GRAPHBASE_WARNING_FLAGS /W4 /permissive- /utf-8)
 else()
-    add_compile_options(-O3 -march=native -ffast-math -flto)
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -flto")
+    list(APPEND GRAPHBASE_WARNING_FLAGS -Wall -Wextra -Wpedantic -Wshadow)
+    # -march=native только по явному запросу: бинарь с ним непереносим.
+    if(GRAPHBASE_ENABLE_NATIVE)
+        list(APPEND GRAPHBASE_WARNING_FLAGS -march=native)
+    endif()
 endif()
 
-# Находим пакеты
-find_package(OpenMP REQUIRED)
-find_package(nlohmann_json CONFIG REQUIRED)
-find_package(Catch2 CONFIG REQUIRED)
+# --- Зависимости ---
+include(FetchContent)
 
-if(OpenMP_CXX_FOUND)
-    add_compile_options(${OpenMP_CXX_FLAGS})
+# nlohmann_json: системный пакет -> заголовок в include -> загрузка.
+# Если родительский проект уже объявил цель (add_subdirectory), не дублируем её.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_package(nlohmann_json CONFIG QUIET)
+    if(NOT nlohmann_json_FOUND)
+        find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp)
+        if(NLOHMANN_JSON_INCLUDE_DIR)
+            add_library(nlohmann_json INTERFACE)
+            target_include_directories(nlohmann_json INTERFACE "${NLOHMANN_JSON_INCLUDE_DIR}")
+            add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
+        else()
+            message(STATUS "nlohmann_json not found locally: fetching v3.11.3")
+            FetchContent_Declare(nlohmann_json
+                URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+            FetchContent_MakeAvailable(nlohmann_json)
+        endif()
+    endif()
 endif()
 
-# Добавляем директории с заголовочными файлами
-include_directories(
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_PREFIX_PATH}/include
-)
-
-# Добавляем исходные файлы
-set(SOURCES
-    src/graph.cpp
-)
-
-# Создаем библиотеку
-add_library(GraphBaseTool STATIC ${SOURCES})
-
-# Добавляем заголовочные файлы
+# --- Библиотека ---
+add_library(GraphBaseTool STATIC src/graph.cpp)
+add_library(GraphBaseTool::GraphBaseTool ALIAS GraphBaseTool)
+target_compile_features(GraphBaseTool PUBLIC cxx_std_20)
 target_include_directories(GraphBaseTool
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        $<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>
 )
-
-# Линкуем с зависимостями
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(GraphBaseTool PRIVATE OpenMP::OpenMP_CXX)
-endif()
-
-target_link_libraries(GraphBaseTool PRIVATE nlohmann_json::nlohmann_json)
-
-# Устанавливаем свойства библиотеки
+target_compile_options(GraphBaseTool PRIVATE ${GRAPHBASE_WARNING_FLAGS})
 set_target_properties(GraphBaseTool PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
-    PUBLIC_HEADER "include/GraphBaseTool/graph.hpp"
     POSITION_INDEPENDENT_CODE ON
-    CXX_STANDARD 17
-    CXX_STANDARD_REQUIRED ON
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
 
-# Создаем исполняемые файлы для тестов
-add_executable(graph_test tests/main.cpp)
-target_link_libraries(graph_test PRIVATE GraphBaseTool Catch2::Catch2WithMain)
-target_include_directories(graph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-
-# Создаем исполняемый файл для тестов производительности
-add_executable(performance_test benchmarks/performance_test.cpp)
-target_link_libraries(performance_test PRIVATE GraphBaseTool)
-target_include_directories(performance_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-
-if(WIN32)
-    target_link_libraries(performance_test PRIVATE psapi)
+if(GRAPHBASE_USE_OPENMP)
+    find_package(OpenMP QUIET)
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(GraphBaseTool PUBLIC OpenMP::OpenMP_CXX)
+        message(STATUS "OpenMP found: parallel Floyd-Warshall uses OpenMP")
+    else()
+        message(STATUS "OpenMP not found: parallel Floyd-Warshall uses std::thread")
+    endif()
 endif()
 
-# Добавляем бенчмарк для Boost
-add_executable(boost_benchmark benchmarks/boost_benchmark.cpp)
-target_link_libraries(boost_benchmark PRIVATE GraphBaseTool)
-target_include_directories(boost_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# GetProcessMemoryInfo живёт в psapi: зависимость самой библиотеки, не бенчмарков.
+if(WIN32)
+    target_link_libraries(GraphBaseTool PRIVATE psapi)
+endif()
 
-# Устанавливаем выходные директории для исполняемых файлов
-set_target_properties(graph_test performance_test boost_benchmark
-    PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+# --- Тесты ---
+if(GRAPHBASE_BUILD_TESTS)
+    find_package(Catch2 3 CONFIG QUIET)
+    if(NOT Catch2_FOUND)
+        message(STATUS "Catch2 3 not found locally: fetching v3.7.1")
+        set(CATCH_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        set(CATCH_INSTALL_DOCS OFF CACHE BOOL "" FORCE)
+        set(CATCH_INSTALL_EXTRAS OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(Catch2
+            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+            GIT_TAG v3.7.1
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(Catch2)
+    endif()
+
+    add_executable(graphbase_graph_test tests/graph_test.cpp)
+    set_target_properties(graphbase_graph_test PROPERTIES OUTPUT_NAME graph_test)
+    target_link_libraries(graphbase_graph_test PRIVATE GraphBaseTool Catch2::Catch2WithMain)
+    target_compile_options(graphbase_graph_test PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+endif()
+
+# --- Бенчмарки ---
+if(GRAPHBASE_BUILD_BENCHMARKS)
+    add_executable(graphbase_performance_test benchmarks/performance_test.cpp)
+    set_target_properties(graphbase_performance_test PROPERTIES OUTPUT_NAME performance_test)
+    target_link_libraries(graphbase_performance_test PRIVATE
+        GraphBaseTool nlohmann_json::nlohmann_json)
+    target_compile_options(graphbase_performance_test PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+    if(WIN32)
+        target_link_libraries(graphbase_performance_test PRIVATE psapi)
+    endif()
+
+    find_path(BOOST_GRAPH_INCLUDE_DIR boost/graph/adjacency_list.hpp)
+    if(BOOST_GRAPH_INCLUDE_DIR)
+        add_executable(graphbase_boost_benchmark benchmarks/boost_benchmark.cpp)
+        set_target_properties(graphbase_boost_benchmark PROPERTIES OUTPUT_NAME boost_benchmark)
+        target_link_libraries(graphbase_boost_benchmark PRIVATE GraphBaseTool)
+        target_compile_options(graphbase_boost_benchmark PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+        target_include_directories(graphbase_boost_benchmark PRIVATE "${BOOST_GRAPH_INCLUDE_DIR}")
+        if(WIN32)
+            target_link_libraries(graphbase_boost_benchmark PRIVATE psapi)
+        endif()
+    else()
+        message(STATUS "Boost Graph headers not found: boost_benchmark target skipped.")
+    endif()
+endif()
+
+# --- CTest (регистрируем только когда проект собирается сам по себе) ---
+if(PROJECT_IS_TOP_LEVEL)
+    enable_testing()
+    if(TARGET graphbase_graph_test)
+        add_test(NAME graph_test COMMAND graphbase_graph_test)
+    endif()
+    if(TARGET graphbase_performance_test)
+        add_test(NAME performance_test COMMAND graphbase_performance_test)
+        set_tests_properties(performance_test PROPERTIES LABELS "benchmark" TIMEOUT 300)
+    endif()
+endif()
+
+# --- Установка (только когда проект собирается сам по себе) ---
+if(PROJECT_IS_TOP_LEVEL)
+install(TARGETS GraphBaseTool EXPORT GraphBaseToolTargets
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT GraphBaseToolTargets
+    FILE GraphBaseToolTargets.cmake
+    NAMESPACE GraphBaseTool::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GraphBaseTool
 )
 
-# Устанавливаем библиотеку
-install(TARGETS GraphBaseTool
-    LIBRARY DESTINATION lib
-    ARCHIVE DESTINATION lib
-    RUNTIME DESTINATION bin
-    PUBLIC_HEADER DESTINATION include/GraphBaseTool
+include(CMakePackageConfigHelpers)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
 )
-
-# Устанавливаем заголовочные файлы
-install(DIRECTORY include/
-    DESTINATION include/GraphBaseTool
-    FILES_MATCHING PATTERN "*.hpp"
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfig.cmake"
+    "include(CMakeFindDependencyMacro)\n"
 )
-
-# Добавляем тесты в CTest
-enable_testing()
-add_test(NAME performance_test COMMAND performance_test)
-add_test(NAME graph_test COMMAND graph_test)
+if(GRAPHBASE_USE_OPENMP AND OpenMP_CXX_FOUND)
+    file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfig.cmake"
+        "find_dependency(OpenMP)\n"
+    )
+endif()
+file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfig.cmake"
+    "include(\"\${CMAKE_CURRENT_LIST_DIR}/GraphBaseToolTargets.cmake\")\n"
+)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfigVersion.cmake"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GraphBaseTool
+)
+endif()

@@ -2,13 +2,16 @@
 #include <vector>
 #include <random>
 #include <chrono>
-#include <windows.h>
-#include <psapi.h>
-#include <fcntl.h>
-#include <io.h>
 #include <algorithm>
 #include <limits>
 #include <functional>
+#include <cstdio>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <unistd.h>
+#endif
 #include <boost/graph/adjacency_list.hpp>
 #include <boost/graph/dijkstra_shortest_paths.hpp>
 #include <boost/graph/floyd_warshall_shortest.hpp>
@@ -27,6 +30,7 @@ using Graph = boost::adjacency_list<boost::vecS, boost::vecS, boost::directedS, 
 
 // Функция для настройки консоли
 void setup_console() {
+#ifdef _WIN32
     // Устанавливаем кодировку UTF-8
     SetConsoleOutputCP(CP_UTF8);
     
@@ -41,15 +45,29 @@ void setup_console() {
     cfi.FontWeight = FW_NORMAL;
     wcscpy_s(cfi.FaceName, L"Consolas");
     SetCurrentConsoleFontEx(hConsole, FALSE, &cfi);
+#endif
 }
 
 // Функция для измерения памяти
 double get_memory_usage() {
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX pmc;
     if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc))) {
         // Используем только PrivateUsage, так как WorkingSetSize может быть неточным
         return pmc.PrivateUsage / (1024.0 * 1024.0);
     }
+#else
+    FILE* f = std::fopen("/proc/self/statm", "r");
+    if (!f) return 0.0;
+    long rss = 0;
+    if (std::fscanf(f, "%*s%ld", &rss) != 1) {
+        std::fclose(f);
+        return 0.0;
+    }
+    std::fclose(f);
+    long page_size = sysconf(_SC_PAGESIZE);
+    return (rss * page_size) / (1024.0 * 1024.0);
+#endif
     return 0.0;
 }
 

@@ -34,6 +34,9 @@ def find_executable(name, root_dir):
             return path
     return None
 
+def executable_name(base_name):
+    return f"{base_name}.exe" if os.name == "nt" else base_name
+
 def run_benchmark(script_path, root_dir):
     """Запускает бенчмарк и возвращает его результаты."""
     print(f"\nЗапуск бенчмарка для {script_path}...")
@@ -42,7 +45,7 @@ def run_benchmark(script_path, root_dir):
     if script_path.endswith('.cpp') or script_path.endswith('.exe'):
         # Для C++ бенчмарков ищем исполняемый файл
         if script_path.endswith('.cpp'):
-            exe_name = os.path.splitext(os.path.basename(script_path))[0] + '.exe'
+            exe_name = executable_name(os.path.splitext(os.path.basename(script_path))[0])
             exe_path = find_executable(exe_name, root_dir)
             library_name = os.path.splitext(os.path.basename(script_path))[0]
         else:
@@ -69,7 +72,7 @@ def run_benchmark(script_path, root_dir):
             # Устанавливаем переменные окружения для корректной работы с кодировкой
             env = os.environ.copy()
             env['PYTHONIOENCODING'] = 'utf-8'
-            result = subprocess.run(f'python "{script_path}"', shell=True, capture_output=True, text=True, encoding='utf-8', env=env)
+            result = subprocess.run(f'"{sys.executable}" "{script_path}"', shell=True, capture_output=True, text=True, encoding='utf-8', env=env)
             if result.returncode != 0:
                 print(f"Ошибка при выполнении {script_path}: {result.stderr}")
                 return None
