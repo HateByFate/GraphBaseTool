@@ -31,12 +31,12 @@
 - **Гонка за количеством алгоритмов.** Новый алгоритм добавляется, когда нужен
   реальному сценарию, а не «для галочки».
 
-## Статус на декабрь 2026 (v2.0.0)
+## Статус на декабрь 2026 (v2.1.0)
 
 - [x] C++20-ядро, единый заголовок `include/GraphBaseTool/graph.hpp`.
 - [x] Linux-порт, сборка без vcpkg (`find_package` → `FetchContent`).
 - [x] CI: Linux (GCC), Windows (MSVC), job ASan+UBSan.
-- [x] Тесты Catch2 3 (30 кейсов), включая границы и кэш.
+- [x] Тесты Catch2 3 (70 кейсов), включая границы и кэш.
 - [x] Бенчмарки: JSON-строки, оркестратор, сравнение с Boost/networkx/igraph.
 - [x] Примеры: дорожный routing, отрицательные веса, A* на сетке.
 - [x] Install/export и consumer smoke test.
@@ -47,7 +47,14 @@
 Цель — чтобы проект можно было проверить глазами и числами за 5 минут.
 
 - [x] `examples/dijkstra_trace`: кадры SVG по шагам алгоритма.
-- [x] `scripts/render_demo.py`: кадры → GIF для README.
+- [x] `examples/trace_algorithms` + `examples/svg_canvas.hpp`: headless-кадры
+      A*, Bellman-Ford (раунды) и Floyd-Warshall (матрица `D^(k)`) с проверкой
+      результата против библиотеки.
+- [x] `scripts/render_demo.py`: кадры → GIF для README; теперь четыре демо.
+- [x] `scripts/make_plots.py`: PNG-графики масштабирования по каждому
+      алгоритму из реального прогона `performance_test`.
+- [x] README на русском и английском (`README.en.md`): математика, сложности,
+      GIF и график под каждым методом, семантика и CLI.
 - [x] `docs/PERFORMANCE.md`: медианы по операциям, стенд, дисклеймер.
 - [x] Детерминированный датасет бенчмарков (`GRAPHBASE_BENCH_SEED`, seed в JSON).
 - [x] Стабилизировать схему benchmark-JSON (`schema_version`, обязательные ключи)

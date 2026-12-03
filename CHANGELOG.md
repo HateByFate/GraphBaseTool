@@ -3,7 +3,22 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версионирование — [SemVer](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-04
+
+### Added
+
+- Headless-демо на каждый алгоритм: `examples/trace_algorithms.cpp` рисует
+  пошаговые SVG-кадры A*, Bellman-Ford (раунды релаксации) и Floyd-Warshall
+  (матрица `D^(k)`), общий холст — `examples/svg_canvas.hpp`. Итог каждой
+  трассировки сверяется с библиотекой, поэтому кадры не расходятся с
+  результатом. `scripts/render_demo.py` собирает четыре GIF:
+  Dijkstra, A*, Bellman-Ford и Floyd-Warshall.
+- `scripts/make_plots.py` — PNG-графики масштабирования по каждому алгоритму
+  (log-log, медианы реального прогона `performance_test`, тёмная тема под GIF).
+- README переписан: модель графа и обозначения, математика и сложности каждого
+  алгоритма, GIF и график под каждым методом, семантика, CLI, интеграции,
+  производительность с оговорками. Добавлен полный английский двойник
+  `README.en.md` со ссылками-переключателями.
 
 ### Changed
 
@@ -149,5 +164,5 @@
 - `floyd_warshall_*` заполняет диагональ нулями, а недостижимые пары —
   `infinity`, без мусора в матрице.
 
-[Unreleased]: https://github.com/HateByFate/GraphBaseTool/compare/v2.0.0...dev
+[2.1.0]: https://github.com/HateByFate/GraphBaseTool/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/HateByFate/GraphBaseTool/releases/tag/v2.0.0
