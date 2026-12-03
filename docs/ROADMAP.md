@@ -64,7 +64,12 @@
 - [x] Пример интеграции из Python без биндингов (обёртка над CLI):
       `integrations/python/graphbase_cli.py`, только stdlib; тесты
       `integrations/python/test_graphbase_cli.py` гоняются и через `ctest`.
-- [ ] Расширить C++-пример интеграции до реального кейса (сейчас — consumer smoke).
+- [x] C++-пример интеграции до реального кейса: `integrations/cpp` — отдельный
+      проект-потребитель (`find_package` + `GraphBaseTool::GraphBaseTool`):
+      улицы из DOT, координаты из CSV, порядок объезда по Dijkstra, плечи через
+      A* с эвристикой из данных и пересчёт после изменения веса ребра.
+      В `ctest` (`cpp_integration_test`) собирается по build-tree экспорту, в
+      CI — по установленному пакету; заменил inline consumer smoke test.
 
 ## Этап 5 (условный): Python bindings
 

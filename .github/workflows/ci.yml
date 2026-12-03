@@ -44,31 +44,17 @@ jobs:
       - name: Install
         run: cmake --install build --prefix "$RUNNER_TEMP/graphbase-install"
 
-      - name: Consumer smoke test
+      - name: C++ integration example (installed package)
         run: |
-          mkdir -p "$RUNNER_TEMP/consumer"
-          cat > "$RUNNER_TEMP/consumer/CMakeLists.txt" <<'EOF'
-          cmake_minimum_required(VERSION 3.20)
-          project(consumer LANGUAGES CXX)
-          find_package(GraphBaseTool CONFIG REQUIRED)
-          add_executable(consumer main.cpp)
-          target_link_libraries(consumer PRIVATE GraphBaseTool::GraphBaseTool)
-          EOF
-          cat > "$RUNNER_TEMP/consumer/main.cpp" <<'EOF'
-          #include <GraphBaseTool/graph.hpp>
-          #include <iostream>
-          int main() {
-              routing::Graph g;
-              auto a = g.add_vertex();
-              auto b = g.add_vertex();
-              g.add_edge({a, b, 2.5});
-              std::cout << g.dijkstra(a)[b] << "\n";
-          }
-          EOF
-          cmake -S "$RUNNER_TEMP/consumer" -B "$RUNNER_TEMP/consumer/build" \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/graphbase-install"
-          cmake --build "$RUNNER_TEMP/consumer/build" --parallel
-          "$RUNNER_TEMP/consumer/build/consumer"
+          cmake -S integrations/cpp -B "$RUNNER_TEMP/cpp-integration" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/graphbase-install" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/cpp-integration" --parallel
+          "$RUNNER_TEMP/cpp-integration/delivery_router" \
+            integrations/cpp/data/city.dot integrations/cpp/data/city_coords.csv 0 4 7 11
+          "$RUNNER_TEMP/cpp-integration/delivery_router" --json \
+            integrations/cpp/data/city.dot integrations/cpp/data/city_coords.csv 0 4 7 11 \
+            | python3 -c "import json, sys; assert json.load(sys.stdin)['checks']['passed']"
 
   linux-sanitizers:
     name: Linux (GCC, ASan + UBSan)

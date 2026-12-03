@@ -303,6 +303,32 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
                 TIMEOUT 60)
         endif()
     endforeach()
+    # Пример интеграции — отдельный проект-потребитель: собирается через
+    # find_package по build-tree экспорту, как собирал бы пользователь, и сам
+    # проверяет A* против Dijkstra и инвалидацию кэша.
+    if(GRAPHBASE_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING
+            AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integrations/cpp/CMakeLists.txt")
+        # Флаги санитайзеров у библиотеки приватные: во вложенной сборке их надо
+        # передать явно, иначе код примера останется вне ASan/UBSan.
+        set(integration_cxx_flags "")
+        if(GRAPHBASE_SANITIZER_COMPILE_FLAGS)
+            string(JOIN " " integration_cxx_flags ${GRAPHBASE_SANITIZER_COMPILE_FLAGS})
+        endif()
+        add_test(NAME cpp_integration_test
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/integrations/cpp"
+                "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/cpp-integration"
+                "-DPREFIX_PATH=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DDATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/integrations/cpp/data"
+                "-DSANITIZER_CXX_FLAGS=${integration_cxx_flags}"
+                "-DGENERATOR=${CMAKE_GENERATOR}"
+                "-DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+                "-DGENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
+                "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/integrations/cpp/run_test.cmake")
+        set_tests_properties(cpp_integration_test PROPERTIES
+            LABELS "integration" TIMEOUT 300)
+    endif()
 endif()
 
 # --- Установка (только когда проект собирается сам по себе) ---
@@ -320,6 +346,14 @@ install(EXPORT GraphBaseToolTargets
     FILE GraphBaseToolTargets.cmake
     NAMESPACE GraphBaseTool::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GraphBaseTool
+)
+
+# Экспорт build tree: find_package(GraphBaseTool) работает без install, поэтому
+# интеграционный пример и локальные потребители видят ту же цель, что и после
+# установки. Артефакты лежат в build/ и в репозиторий не попадают.
+export(EXPORT GraphBaseToolTargets
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolTargets.cmake"
+    NAMESPACE GraphBaseTool::
 )
 
 include(CMakePackageConfigHelpers)

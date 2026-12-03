@@ -29,6 +29,14 @@
 
 ### Added
 
+- C++-пример интеграции `integrations/cpp`: отдельный проект-потребитель
+  (`find_package(GraphBaseTool CONFIG REQUIRED)`), который читает улицы из DOT и
+  координаты из CSV, строит порядок объезда остановок по Dijkstra, проводит
+  плечи A* с эвристикой, выведенной из данных, и пересчитывает маршрут после
+  `update_edge_weight` — с проверкой, что кэш сбросился. Собирается в ctest
+  (`cpp_integration_test`) по build-tree экспорту, в CI — по установленному
+  пакету; inline consumer smoke test этим заменён. Для потребителей без
+  `install` добавлен `export(EXPORT GraphBaseToolTargets)` в каталог сборки.
 - Python-интеграция без биндингов: `integrations/python/graphbase_cli.py` —
   обёртка над CLI (`subprocess` + `json`, только стандартная библиотека).
   Граф передаётся путём к `.json`/`.dot` или списком рёбер (словари либо тройки
