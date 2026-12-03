@@ -184,13 +184,15 @@ double measure_time(const std::function<void()>& func, int warmup_iterations = 3
 
 // Тест создания графа
 void test_graph_creation(int num_vertices, int num_edges) {
-    Graph g;
-    double time_ms = measure_time([&]() {
+    // Граф создаётся заново в каждом прогоне: при переиспользовании одного
+    // объекта вершины и рёбра накапливаются, и замер отражает рост adjacency_,
+    // а не построение графа заданного размера.
+    auto build_graph = [&]() {
+        Graph g;
         create_random_graph(g, num_vertices, num_edges);
-    });
-    double memory_usage = measure_memory_usage([&]() {
-        create_random_graph(g, num_vertices, num_edges);
-    });
+    };
+    double time_ms = measure_time(build_graph);
+    double memory_usage = measure_memory_usage(build_graph);
     
     cout << "{\"operation\": \"graph_creation\", \"size\": " << num_vertices
          << ", \"time_ms\": " << time_ms
@@ -263,28 +265,26 @@ void test_astar(int num_vertices, int num_edges) {
     create_random_graph(g, num_vertices, num_edges);
     std::vector<double> distances(num_vertices);
     std::vector<graph_traits<Graph>::vertex_descriptor> predecessors(num_vertices);
-    
-    double time_ms = measure_time([&]() {
-        try {
-            astar_search(g, 0, zero_heuristic(),
-                predecessor_map(make_iterator_property_map(predecessors.begin(), get(vertex_index, g)))
-                .distance_map(make_iterator_property_map(distances.begin(), get(vertex_index, g)))
-                .visitor(astar_visitor<null_visitor>()));
-        } catch (const std::exception& e) {
-            return;
-        }
-    });
-    
-    double memory_usage = measure_memory_usage([&]() {
-        try {
-            astar_search(g, 0, zero_heuristic(),
-                predecessor_map(make_iterator_property_map(predecessors.begin(), get(vertex_index, g)))
-                .distance_map(make_iterator_property_map(distances.begin(), get(vertex_index, g)))
-                .visitor(astar_visitor<null_visitor>()));
-        } catch (const std::exception& e) {
-            return;
-        }
-    });
+
+    auto run_astar = [&]() {
+        astar_search(g, 0, zero_heuristic(),
+            predecessor_map(make_iterator_property_map(predecessors.begin(), get(vertex_index, g)))
+            .distance_map(make_iterator_property_map(distances.begin(), get(vertex_index, g)))
+            .visitor(astar_visitor<null_visitor>()));
+    };
+
+    // Пробный прогон вне замера: если Boost не может пройти граф, не печатаем
+    // фиктивное «время A*», равное времени до исключения.
+    try {
+        run_astar();
+    } catch (const std::exception& e) {
+        cerr << "{\"operation\": \"a_star\", \"size\": " << num_vertices
+             << ", \"error\": \"" << e.what() << "\"}" << endl;
+        return;
+    }
+
+    double time_ms = measure_time(run_astar);
+    double memory_usage = measure_memory_usage(run_astar);
     
     cout << "{\"operation\": \"a_star\", \"size\": " << num_vertices
          << ", \"time_ms\": " << time_ms

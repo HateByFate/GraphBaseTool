@@ -30,6 +30,20 @@ std::filesystem::path unique_temp_path(const std::string& stem, const std::strin
            (stem + "_" + std::to_string(counter.fetch_add(1)) + ext);
 }
 
+// Удаляет временный файл при выходе, в том числе когда REQUIRE прерывает тест.
+// Владеет путём, поэтому копирование запрещено: копия удалила бы чужой файл.
+struct TempFile {
+    explicit TempFile(std::filesystem::path file_path) : path(std::move(file_path)) {}
+    TempFile(const TempFile&) = delete;
+    TempFile& operator=(const TempFile&) = delete;
+    ~TempFile() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    std::filesystem::path path;
+};
+
 }  // namespace
 
 TEST_CASE("Empty graph is consistent", "[graph][edge-cases]") {
@@ -279,6 +293,26 @@ TEST_CASE("Bellman-Ford flags reachable negative cycle", "[graph][bellman-ford]"
     REQUIRE(has_cycle);
 }
 
+TEST_CASE("Bellman-Ford ignores negative cycle unreachable from start",
+          "[graph][bellman-ford]") {
+    Graph graph;
+    for (int i = 0; i < 5; ++i) {
+        graph.add_vertex();
+    }
+    graph.add_edge({0, 1, 1.0});
+    // Отрицательный цикл 2 <-> 3 в отдельной компоненте.
+    graph.add_edge({2, 3, -1.0});
+    graph.add_edge({3, 2, -1.0});
+
+    const auto [distances, has_cycle] = graph.bellman_ford(0);
+    REQUIRE_FALSE(has_cycle);
+    REQUIRE(distances[1] == Catch::Approx(1.0));
+    REQUIRE(std::isinf(distances[2]));
+    REQUIRE(std::isinf(distances[3]));
+    // Глобальная проверка при этом цикл видит.
+    REQUIRE(graph.has_negative_cycle());
+}
+
 TEST_CASE("Negative cycle is found in any component", "[graph][negative-cycle]") {
     Graph graph;
     for (int i = 0; i < 4; ++i) {
@@ -407,6 +441,40 @@ TEST_CASE("Parallel Floyd-Warshall matches serial", "[graph][floyd][parallel]") 
     }
 }
 
+TEST_CASE("Parallel Floyd-Warshall matches serial with negative cycle",
+          "[graph][floyd][parallel]") {
+    // Регрессия: серийная ветка читала dist[i][k] уже обновлённым внутри
+    // прохода, параллельная — из снимка, и при dist[k][k] < 0 матрицы
+    // расходились.
+    constexpr std::size_t n = 300;
+    Graph graph;
+    for (std::size_t i = 0; i < n; ++i) {
+        graph.add_vertex();
+    }
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        graph.add_edge({i, i + 1, 1.0});
+    }
+    // Отрицательный цикл 0 -> 1 -> 2 -> 0 суммарного веса -3.
+    graph.add_edge({1, 2, -2.0});
+    graph.add_edge({2, 0, -2.0});
+
+    REQUIRE(graph.has_negative_cycle());
+
+    const auto serial = graph.floyd_warshall();
+    REQUIRE(serial[0][0] < 0.0);
+
+    const auto parallel = graph.floyd_warshall_parallel(4);
+    REQUIRE(parallel.size() == serial.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < n; ++j) {
+            REQUIRE(std::isinf(parallel[i][j]) == std::isinf(serial[i][j]));
+            if (!std::isinf(serial[i][j])) {
+                REQUIRE(parallel[i][j] == Catch::Approx(serial[i][j]));
+            }
+        }
+    }
+}
+
 TEST_CASE("Reachability bitset works beyond 64 vertices", "[graph][floyd][bitset]") {
     constexpr std::size_t n = 100;
     Graph graph;
@@ -422,6 +490,13 @@ TEST_CASE("Reachability bitset works beyond 64 vertices", "[graph][floyd][bitset
     REQUIRE(reachability[0].test(n - 1));
     REQUIRE(reachability[0].test(0));
     REQUIRE_FALSE(reachability[n - 1].test(0));
+}
+
+TEST_CASE("DynamicBitset rejects size that would overflow word count",
+          "[bitset][edge-cases]") {
+    // (bits + 63) / 64 переполнялось и давало пустой words_ при огромном size_.
+    REQUIRE_THROWS_AS(routing::DynamicBitset(std::numeric_limits<std::size_t>::max()),
+                      std::length_error);
 }
 
 TEST_CASE("Self-loop and graph statistics", "[graph][stats]") {
@@ -450,8 +525,10 @@ TEST_CASE("reserve handles zero and non-zero sizes", "[graph][reserve]") {
 }
 
 TEST_CASE("CSV and JSON loaders create vertices", "[graph][io]") {
-    const auto csv_path = std::filesystem::temp_directory_path() / "graphbase_test_load.csv";
-    const auto json_path = std::filesystem::temp_directory_path() / "graphbase_test_load.json";
+    const TempFile csv_file{unique_temp_path("graphbase_test_load", ".csv")};
+    const TempFile json_file{unique_temp_path("graphbase_test_load", ".json")};
+    const auto& csv_path = csv_file.path;
+    const auto& json_path = json_file.path;
 
     {
         std::ofstream csv(csv_path);
@@ -475,32 +552,27 @@ TEST_CASE("CSV and JSON loaders create vertices", "[graph][io]") {
     REQUIRE(from_json.vertex_count() == 3);
     REQUIRE(*from_json.get_edge_weight(0, 1) == Catch::Approx(4.0));
 
-    std::filesystem::remove(csv_path);
-    std::filesystem::remove(json_path);
-
     REQUIRE_THROWS_AS(from_csv.load_from_csv("/nonexistent/path.csv"), std::runtime_error);
 }
 
 TEST_CASE("Loaders reject absurd vertex indices", "[graph][io][validation]") {
-    const auto csv_path = unique_temp_path("graphbase_huge_index", ".csv");
+    const TempFile csv_file{unique_temp_path("graphbase_huge_index", ".csv")};
     {
-        std::ofstream csv(csv_path);
+        std::ofstream csv(csv_file.path);
         csv << "0 20000000 1.0\n";
     }
 
     Graph graph;
-    REQUIRE_THROWS_AS(graph.load_from_csv(csv_path.string()), std::invalid_argument);
-    std::filesystem::remove(csv_path);
+    REQUIRE_THROWS_AS(graph.load_from_csv(csv_file.path.string()), std::invalid_argument);
 
-    const auto json_path = unique_temp_path("graphbase_huge_index", ".json");
+    const TempFile json_file{unique_temp_path("graphbase_huge_index", ".json")};
     {
-        std::ofstream json(json_path);
+        std::ofstream json(json_file.path);
         json << R"({"edges":[{"from":0,"to":20000000,"weight":1.0}]})";
     }
 
     Graph json_graph;
-    REQUIRE_THROWS_AS(json_graph.load_from_json(json_path.string()), std::invalid_argument);
-    std::filesystem::remove(json_path);
+    REQUIRE_THROWS_AS(json_graph.load_from_json(json_file.path.string()), std::invalid_argument);
 }
 
 TEST_CASE("DOT export contains vertices and edges", "[graph][io]") {

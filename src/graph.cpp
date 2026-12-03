@@ -50,7 +50,14 @@ std::string trim_left(const std::string& line) {
 // DynamicBitset
 // ---------------------------------------------------------------------------
 
-DynamicBitset::DynamicBitset(std::size_t bits) : words_((bits + 63) / 64, 0), size_(bits) {}
+DynamicBitset::DynamicBitset(std::size_t bits) : size_(bits) {
+    // (bits + 63) / 64 переполнялось у SIZE_MAX: words_ оставался пустым, а
+    // size_ — огромным, и set() писал за границу. Такие размеры отвергаем.
+    if (bits > std::numeric_limits<std::size_t>::max() - 63) {
+        throw std::length_error("DynamicBitset: requested size is too large");
+    }
+    words_.assign(bits / 64 + (bits % 64 != 0 ? 1 : 0), 0);
+}
 
 void DynamicBitset::set(std::size_t pos) {
     if (pos >= size_) {
@@ -106,6 +113,11 @@ void Graph::invalidate_cache() const {
 
 std::size_t Graph::add_vertex() {
     adjacency_.emplace_back();
+    // Отложенный reserve(): вершины добавляются уже после предвыделения,
+    // поэтому целевой размер списка рёбер применяем здесь.
+    if (reserve_edges_per_vertex_ != 0) {
+        adjacency_.back().reserve(reserve_edges_per_vertex_);
+    }
     invalidate_cache();
     return vertex_count_++;
 }
@@ -407,16 +419,28 @@ std::vector<std::vector<double>> Graph::floyd_warshall() const {
     auto dist = floyd_warshall_init();
     const std::size_t n = vertex_count_;
 
+    // Снимок строки и столбца k: при отрицательном цикле (dist[k][k] < 0)
+    // чтение dist[i][k] уже после обновления в этом же проходе меняло бы
+    // результат, и матрица расходилась бы с параллельной веткой.
+    std::vector<double> row_k(n);
+    std::vector<double> col_k(n);
     for (std::size_t k = 0; k < n; ++k) {
+        for (std::size_t j = 0; j < n; ++j) {
+            row_k[j] = dist[k][j];
+        }
         for (std::size_t i = 0; i < n; ++i) {
-            if (dist[i][k] == kInfinity) {
+            col_k[i] = dist[i][k];
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (col_k[i] == kInfinity) {
                 continue;
             }
+            const double dik = col_k[i];
             for (std::size_t j = 0; j < n; ++j) {
-                if (dist[k][j] == kInfinity) {
+                if (row_k[j] == kInfinity) {
                     continue;
                 }
-                const double candidate = dist[i][k] + dist[k][j];
+                const double candidate = dik + row_k[j];
                 if (candidate < dist[i][j]) {
                     dist[i][j] = candidate;
                 }
@@ -441,19 +465,34 @@ std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_
     }
     num_threads = std::min(num_threads, n);
 
+    // Буферы снимка строки/столбца k переиспользуются между итерациями.
+    std::vector<double> row_k(n);
+    std::vector<double> col_k(n);
+
     // На мелких графах накладные расходы на потоки больше выигрыша.
     constexpr std::size_t kParallelThreshold = 256;
     if (num_threads <= 1 || n < kParallelThreshold) {
         for (std::size_t k = 0; k < n; ++k) {
+            // Снимок строки и столбца k нужен и здесь: при отрицательном цикле
+            // dist[k][k] < 0, и чтение dist[i][k] уже после обновления в этом
+            // проходе меняло бы результат — последовательная ветка расходилась
+            // бы с параллельной на одном и том же входе.
+            for (std::size_t j = 0; j < n; ++j) {
+                row_k[j] = dist[k][j];
+            }
             for (std::size_t i = 0; i < n; ++i) {
-                if (dist[i][k] == kInfinity) {
+                col_k[i] = dist[i][k];
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                if (col_k[i] == kInfinity) {
                     continue;
                 }
+                const double dik = col_k[i];
                 for (std::size_t j = 0; j < n; ++j) {
-                    if (dist[k][j] == kInfinity) {
+                    if (row_k[j] == kInfinity) {
                         continue;
                     }
-                    const double candidate = dist[i][k] + dist[k][j];
+                    const double candidate = dik + row_k[j];
                     if (candidate < dist[i][j]) {
                         dist[i][j] = candidate;
                     }
@@ -462,10 +501,6 @@ std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_
         }
         return dist;
     }
-
-    // Буферы снимка строки/столбца k переиспользуются между итерациями.
-    std::vector<double> row_k(n);
-    std::vector<double> col_k(n);
 
 #if defined(_OPENMP)
     const auto threads = static_cast<int>(num_threads);
@@ -707,9 +742,12 @@ void Graph::reserve(std::size_t vertices, std::size_t edges) {
     if (vertices == 0) {
         return;
     }
-    const std::size_t per_vertex = edges / vertices;
+    // Округление вверх: на N вершин и E рёбер в среднем нужно не меньше
+    // ceil(E / N) слотов, иначе reserve систематически недодаёт память.
+    const std::size_t per_vertex = edges / vertices + (edges % vertices != 0 ? 1 : 0);
+    reserve_edges_per_vertex_ = std::max(reserve_edges_per_vertex_, per_vertex);
     for (auto& edges_of_vertex : adjacency_) {
-        edges_of_vertex.reserve(per_vertex);
+        edges_of_vertex.reserve(reserve_edges_per_vertex_);
     }
 }
 
