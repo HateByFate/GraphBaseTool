@@ -26,17 +26,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Benchmark smoke test
+      - name: Benchmark JSON schema
         run: |
-          ./build/bin/performance_test > "$RUNNER_TEMP/bench.json"
-          python3 - "$RUNNER_TEMP/bench.json" <<'PY'
-          import json, sys
-          rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-          assert rows, "benchmark produced no rows"
-          for row in rows:
-              assert {"operation", "size", "time_ms"} <= row.keys(), row
-          print(f"benchmark rows: {len(rows)}, operations: {sorted({r['operation'] for r in rows})}")
-          PY
+          python3 benchmarks/run_benchmarks.py --skip-external --no-plots --out-dir "$RUNNER_TEMP/bench"
+          python3 benchmarks/validate_benchmarks.py "$RUNNER_TEMP/bench/benchmark_results.json"
 
       - name: Install
         run: cmake --install build --prefix "$RUNNER_TEMP/graphbase-install"

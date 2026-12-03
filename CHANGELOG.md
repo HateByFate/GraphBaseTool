@@ -7,6 +7,12 @@
 
 ### Added
 
+- Стабильная схема benchmark-JSON: `benchmarks/schema/benchmark_row.schema.json`,
+  `schema_version` и `unit` в каждой строке (`performance_test`, `boost_benchmark`,
+  networkx/igraph), общие константы в `benchmarks/bench_schema.hpp`/`bench_schema.py`.
+  `benchmarks/validate_benchmarks.py` проверяет строки по схеме на stdlib; CI гоняет
+  его на реальном выводе `performance_test`, а `run_benchmarks.py` падает с ненулевым
+  кодом, если эмиттер разошёлся со схемой, вместо тихого пропуска строк.
 - Headless-визуализация: `examples/dijkstra_trace` рисует пошаговые SVG-кадры
   Дейкстры, `scripts/render_demo.py` собирает из них GIF для README. Итоговые
   расстояния сверяются с `Graph::dijkstra`.

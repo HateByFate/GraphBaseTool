@@ -1,4 +1,5 @@
 #include <GraphBaseTool/graph.hpp>
+#include "bench_schema.hpp"
 #include <iostream>
 #include <chrono>
 #include <random>
@@ -70,6 +71,9 @@ Graph build_graph(size_t num_vertices, const std::vector<Edge>& edges) {
 void print_row(const std::string& operation, size_t size, size_t edges, const json& result,
                unsigned long long seed, const json& extra = json::object()) {
     json row = {
+        // Общие поля формата: схема benchmarks/schema/benchmark_row.schema.json.
+        {"schema_version", graphbase_bench::kSchemaVersion},
+        {"unit", graphbase_bench::kTimeUnit},
         {"library", "GraphBaseTool"},
         {"operation", operation},
         {"size", size},

@@ -19,6 +19,11 @@ import sys
 from datetime import date
 from pathlib import Path
 
+# Схема строк бенчмарка живёт в benchmarks/: отчёт не должен молча принимать
+# строки, которые CI считает невалидными.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
+from bench_schema import load_schema, validate_row  # noqa: E402
+
 BINARY_NAME = "performance_test"
 
 # Порядок операций в отчёте: от дешёвых к самым дорогим.
@@ -93,16 +98,32 @@ def cmake_cache_value(root: Path, key: str) -> str | None:
 
 def collect_runs(binary: Path, runs: int) -> dict[tuple[str, int], dict]:
     samples: dict[tuple[str, int], dict] = {}
+    schema = load_schema()
     for _ in range(runs):
-        result = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            [str(binary)], capture_output=True, text=True, encoding="utf-8", check=False
+        )
         if result.returncode != 0:
             sys.stderr.write(result.stderr)
             raise SystemExit(f"{binary} завершился с кодом {result.returncode}")
-        for line in result.stdout.splitlines():
+        for lineno, line in enumerate(result.stdout.splitlines(), 1):
             line = line.strip()
-            if not line.startswith("{"):
+            if not line:
                 continue
-            row = json.loads(line)
+            # Любая непустая не-JSON строка — расхождение с CI: молча
+            # пропустив её, отчёт принял бы неполный прогон за полный.
+            if not line.startswith("{"):
+                sys.stderr.write(f"[schema] {binary.name}:{lineno}: не JSON-строка: {line[:100]}\n")
+                raise SystemExit(f"строка {lineno} не является JSON-строкой бенчмарка")
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                sys.stderr.write(f"[schema] {binary.name}:{lineno}: не JSON: {exc}\n")
+                raise SystemExit(f"строка {lineno} не разбирается как JSON") from None
+            problems = validate_row(row, schema, f"{binary.name}:{lineno}")
+            if problems:
+                sys.stderr.write("\n".join(f"[schema] {p}" for p in problems) + "\n")
+                raise SystemExit(f"строка {lineno} не соответствует схеме бенчмарка")
             key = (str(row["operation"]), int(row["size"]))
             entry = samples.setdefault(key, {"edges": row.get("edges"), "times": [],
                                              "seed": row.get("seed"),

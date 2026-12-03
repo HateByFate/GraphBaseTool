@@ -1,4 +1,5 @@
 #include <iostream>
+#include "bench_schema.hpp"
 #include <vector>
 #include <random>
 #include <chrono>
@@ -181,6 +182,20 @@ double measure_time(const std::function<void()>& func, int warmup_iterations = 3
     return measurements[measurements.size() / 2];
 }
 
+// Строка результата в общем формате (benchmarks/schema/benchmark_row.schema.json).
+// Печатаем вручную, без nlohmann: у Boost-бенчмарка нет этой зависимости.
+void print_row(const char* operation, int num_vertices, int num_edges,
+               double time_ms, double memory_mb) {
+    cout << "{\"schema_version\": " << graphbase_bench::kSchemaVersion
+         << ", \"unit\": \"" << graphbase_bench::kTimeUnit << "\""
+         << ", \"library\": \"boost_benchmark\""
+         << ", \"operation\": \"" << operation << "\""
+         << ", \"size\": " << num_vertices
+         << ", \"edges\": " << num_edges
+         << ", \"time_ms\": " << time_ms
+         << ", \"memory_mb\": " << memory_mb << "}" << endl;
+}
+
 // Тест создания графа
 void test_graph_creation(int num_vertices, int num_edges) {
     // Граф создаётся заново в каждом прогоне: при переиспользовании одного
@@ -193,10 +208,7 @@ void test_graph_creation(int num_vertices, int num_edges) {
     double time_ms = measure_time(build_graph);
     double memory_usage = measure_memory_usage(build_graph);
     
-    cout << "{\"operation\": \"graph_creation\", \"size\": " << num_vertices
-         << ", \"time_ms\": " << time_ms
-         << ", \"memory_mb\": " << memory_usage
-         << ", \"edges\": " << num_edges << "}" << endl;
+    print_row("graph_creation", num_vertices, num_edges, time_ms, memory_usage);
 }
 
 // Тест алгоритма Дейкстры
@@ -217,10 +229,7 @@ void test_dijkstra(int num_vertices, int num_edges) {
             .distance_map(make_iterator_property_map(distances.begin(), get(vertex_index, g))));
     });
     
-    cout << "{\"operation\": \"dijkstra\", \"size\": " << num_vertices
-         << ", \"time_ms\": " << time_ms
-         << ", \"memory_mb\": " << memory_usage
-         << ", \"edges\": " << num_edges << "}" << endl;
+    print_row("dijkstra", num_vertices, num_edges, time_ms, memory_usage);
 }
 
 // Тест алгоритма Флойда-Уоршелла
@@ -245,10 +254,7 @@ void test_floyd_warshall(int num_vertices, int num_edges) {
         floyd_warshall_all_pairs_shortest_paths(g, distances);
     });
     
-    cout << "{\"operation\": \"floyd_warshall\", \"size\": " << num_vertices
-         << ", \"time_ms\": " << time_ms
-         << ", \"memory_mb\": " << memory_usage
-         << ", \"edges\": " << num_edges << "}" << endl;
+    print_row("floyd_warshall", num_vertices, num_edges, time_ms, memory_usage);
 }
 
 // Эвристика для A*
@@ -273,22 +279,21 @@ void test_astar(int num_vertices, int num_edges) {
     };
 
     // Пробный прогон вне замера: если Boost не может пройти граф, не печатаем
-    // фиктивное «время A*», равное времени до исключения.
+    // фиктивное «время A*», равное времени до исключения. Это диагностика, а не
+    // JSON-строка: строка без time_ms нарушила бы схему, а с time_ms=0 выглядела
+    // бы как настоящий нулевой замер.
     try {
         run_astar();
     } catch (const std::exception& e) {
-        cerr << "{\"operation\": \"a_star\", \"size\": " << num_vertices
-             << ", \"error\": \"" << e.what() << "\"}" << endl;
+        cerr << "[boost_benchmark] a_star (size=" << num_vertices
+             << ") пропущен: " << e.what() << endl;
         return;
     }
 
     double time_ms = measure_time(run_astar);
     double memory_usage = measure_memory_usage(run_astar);
     
-    cout << "{\"operation\": \"a_star\", \"size\": " << num_vertices
-         << ", \"time_ms\": " << time_ms
-         << ", \"memory_mb\": " << memory_usage
-         << ", \"edges\": " << num_edges << "}" << endl;
+    print_row("a_star", num_vertices, num_edges, time_ms, memory_usage);
 }
 
 int main() {
