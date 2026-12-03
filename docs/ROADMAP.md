@@ -61,7 +61,9 @@
       Дешёвая интеграция для любого языка, включая Python через `subprocess`.
       `cli/`: команды `dijkstra`, `bellman-ford`, `floyd-warshall`, `info`,
       JSON со `schema_version`, тесты `tests/cli_test.cpp`.
-- [ ] Пример интеграции из Python без биндингов (обёртка над CLI).
+- [x] Пример интеграции из Python без биндингов (обёртка над CLI):
+      `integrations/python/graphbase_cli.py`, только stdlib; тесты
+      `integrations/python/test_graphbase_cli.py` гоняются и через `ctest`.
 - [ ] Расширить C++-пример интеграции до реального кейса (сейчас — consumer smoke).
 
 ## Этап 5 (условный): Python bindings

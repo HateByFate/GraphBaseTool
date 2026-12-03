@@ -260,6 +260,23 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(TARGET graphbase_cli_test)
         add_test(NAME cli_test COMMAND graphbase_cli_test)
     endif()
+    # Единственная проверка, что CLI годится для subprocess-интеграции: обёртка
+    # integrations/python зовёт тот же бинарь, что и пользователь. Тест требует
+    # Python и запуска собранного бинаря, поэтому при кросс-сборке не ставится.
+    if(GRAPHBASE_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING AND TARGET graphbase
+            AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integrations/python")
+        # Без Python тест не регистрируется — сборка от этого не зависит.
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME python_cli_test
+                COMMAND ${CMAKE_COMMAND} -E env GRAPHBASE_BIN=$<TARGET_FILE:graphbase>
+                    ${Python3_EXECUTABLE} -m unittest discover
+                    -s ${CMAKE_CURRENT_SOURCE_DIR}/integrations/python
+                    -p test_*.py -v)
+            set_tests_properties(python_cli_test PROPERTIES
+                LABELS "integration" TIMEOUT 120)
+        endif()
+    endif()
     if(TARGET graphbase_performance_test)
         add_test(NAME performance_test COMMAND graphbase_performance_test)
         set_tests_properties(performance_test PROPERTIES LABELS "benchmark" TIMEOUT 300)

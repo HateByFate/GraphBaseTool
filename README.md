@@ -141,6 +141,21 @@ int main() {
 - Коды возврата: `0` — успех, `1` — ошибка аргументов, `2` — ошибка входных
   данных, `3` — ошибка ввода-вывода. Полная справка — `graphbase --help`.
 
+Готовая обёртка для Python — `integrations/python/graphbase_cli.py` (только
+стандартная библиотека, без биндингов; подробности в
+`integrations/python/README.md`):
+
+```python
+from graphbase_cli import GraphBase
+
+cli = GraphBase()  # build/bin/graphbase, $GRAPHBASE_BIN или явный путь
+result = cli.dijkstra([(0, 1, 2.5), (1, 2, 1.0)], source=0, target=2)
+print(result["distances"], result["path"])  # [0.0, 2.5, 3.5] [0, 1, 2]
+```
+
+Тесты обёртки: `python3 -m unittest discover -s integrations/python`. Они же
+регистрируются в `ctest` как `python_cli_test`, если найден Python 3.
+
 ## Семантика и инварианты
 
 - Индексы вершин — `std::size_t`; выход за границы бросает `std::out_of_range`.
