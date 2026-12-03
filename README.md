@@ -1,6 +1,6 @@
 # GraphBaseTool
 
-[![CI](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml)
+[![CI](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml/badge.svg)](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 `GraphBaseTool` — C++20-библиотека для взвешенных графов: базовые операции,
