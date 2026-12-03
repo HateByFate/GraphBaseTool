@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(GraphBaseTool VERSION 2.0.0 LANGUAGES CXX)
+project(GraphBaseTool VERSION 2.1.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -23,7 +23,8 @@ option(GRAPHBASE_BUILD_EXAMPLES "Build example programs" ${GRAPHBASE_EXAMPLES_DE
 option(GRAPHBASE_BUILD_CLI "Build the graphbase command-line tool" ${GRAPHBASE_CLI_DEFAULT})
 
 # Имена примеров в одном месте: используются и target'ами, и регистрацией в ctest.
-set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar dijkstra_trace)
+set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar dijkstra_trace
+    trace_algorithms)
 option(GRAPHBASE_ENABLE_NATIVE "Enable -march=native (not portable)" OFF)
 option(GRAPHBASE_USE_OPENMP "Use OpenMP for parallel Floyd-Warshall when available" ON)
 option(GRAPHBASE_ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
