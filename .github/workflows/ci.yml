@@ -26,17 +26,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Benchmark smoke test
+      - name: Benchmark JSON schema
         run: |
-          ./build/bin/performance_test > "$RUNNER_TEMP/bench.json"
-          python3 - "$RUNNER_TEMP/bench.json" <<'PY'
-          import json, sys
-          rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-          assert rows, "benchmark produced no rows"
-          for row in rows:
-              assert {"operation", "size", "time_ms"} <= row.keys(), row
-          print(f"benchmark rows: {len(rows)}, operations: {sorted({r['operation'] for r in rows})}")
-          PY
+          python3 benchmarks/run_benchmarks.py --skip-external --no-plots --out-dir "$RUNNER_TEMP/bench"
+          python3 benchmarks/validate_benchmarks.py "$RUNNER_TEMP/bench/benchmark_results.json"
 
       - name: Install
         run: cmake --install build --prefix "$RUNNER_TEMP/graphbase-install"
@@ -66,6 +59,32 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/graphbase-install"
           cmake --build "$RUNNER_TEMP/consumer/build" --parallel
           "$RUNNER_TEMP/consumer/build/consumer"
+
+  linux-sanitizers:
+    name: Linux (GCC, ASan + UBSan)
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ catch2 nlohmann-json3-dev
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-asan
+          -DCMAKE_BUILD_TYPE=Debug
+          -DGRAPHBASE_ENABLE_SANITIZERS=ON
+
+      - name: Build
+        run: cmake --build build-asan --parallel
+
+      - name: Test
+        run: ctest --test-dir build-asan --output-on-failure
 
   windows:
     name: Windows (MSVC, C++20)

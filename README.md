@@ -1,5 +1,8 @@
 # GraphBaseTool
 
+[![CI](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml/badge.svg)](https://github.com/HateByFate/GraphBaseTool/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 `GraphBaseTool` — C++20-библиотека для взвешенных графов: базовые операции,
 кратчайшие пути, кэширование, статистика и профилирование.
 
@@ -16,6 +19,21 @@
 - Кэш расстояний с автоматической инвалидацией при любом изменении графа.
 - Статистика графа и профилирование операций.
 - Кроссплатформенность: Linux и Windows.
+
+## Демо
+
+Headless-визуализация Дейкстры на сетке 12×8: зелёные — зафиксированные вершины,
+жёлтые — фронт поиска, красный контур — текущая вершина, яркая линия — найденный
+кратчайший путь. Кадры рисует пример `examples/dijkstra_trace.cpp`: обход для
+анимации считается пошагово, но итоговые расстояния и сам маршрут сверяются с
+`Graph::dijkstra`, поэтому картинка не может разойтись с библиотекой. GIF
+воспроизводим:
+
+```bash
+python3 scripts/render_demo.py
+```
+
+![Трассировка Дейкстры](docs/images/dijkstra_grid.gif)
 
 ## Требования
 
@@ -50,6 +68,7 @@ ctest --test-dir build -C Release --output-on-failure
 - `-DGRAPHBASE_BUILD_EXAMPLES=OFF` — без примеров;
 - `-DGRAPHBASE_ENABLE_NATIVE=ON` — `-march=native` (бинарь будет непереносимым);
 - `-DGRAPHBASE_USE_OPENMP=OFF` — отключить OpenMP.
+- `-DGRAPHBASE_ENABLE_SANITIZERS=ON` — сборка с ASan+UBSan (GCC/Clang, не MSVC).
 
 ## Пример
 
@@ -83,11 +102,13 @@ int main() {
 | `road_routing` | Dijkstra на дорожном графе, восстановление маршрута и недостижимые вершины |
 | `negative_weights` | Bellman-Ford на графе обменных курсов, поиск арбитражного цикла |
 | `grid_astar` | A* с манхэттенской эвристикой на сетке с препятствиями |
+| `dijkstra_trace` | Пошаговая трассировка Дейкстры → SVG-кадры для headless-визуализации |
 
 ```bash
 ./build/bin/road_routing
 ./build/bin/negative_weights
 ./build/bin/grid_astar
+./build/bin/dijkstra_trace /tmp/graphbase-frames
 ```
 
 При multi-config сборке (MSVC) исполняемые файлы лежат в `build/bin/Release/`
@@ -140,6 +161,8 @@ python3 benchmarks/run_benchmarks.py --skip-external  # только C++
 
 - Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
 - План развития: `docs/ROADMAP.md`
+- Производительность стенда: `docs/PERFORMANCE.md`
+- История версий: `CHANGELOG.md`
 
 ## Структура проекта
 
@@ -150,11 +173,18 @@ GraphBaseTool/
 ├── tests/graph_test.cpp
 ├── examples/
 ├── benchmarks/
+├── scripts/
 ├── docs/
+│   ├── ARCHITECTURE_AND_API.md
+│   ├── ROADMAP.md
+│   ├── PERFORMANCE.md
+│   └── images/dijkstra_grid.gif
 ├── .github/workflows/ci.yml
-└── CMakeLists.txt
+├── CMakeLists.txt
+├── CHANGELOG.md
+└── LICENSE
 ```
 
 ## Лицензия
 
-MIT
+MIT — полный текст в `LICENSE`.

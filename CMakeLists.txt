@@ -3,7 +3,9 @@ project(GraphBaseTool VERSION 2.0.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
-if(PROJECT_IS_TOP_LEVEL)
+# PROJECT_IS_TOP_LEVEL появился только в CMake 3.21, а минимум здесь 3.20:
+# на 3.20 он пуст и все ветки молча выключаются, поэтому сравниваем пути.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(GRAPHBASE_TESTS_DEFAULT ON)
     set(GRAPHBASE_BENCHMARKS_DEFAULT ON)
     set(GRAPHBASE_EXAMPLES_DEFAULT ON)
@@ -18,13 +20,14 @@ option(GRAPHBASE_BUILD_BENCHMARKS "Build benchmark executables" ${GRAPHBASE_BENC
 option(GRAPHBASE_BUILD_EXAMPLES "Build example programs" ${GRAPHBASE_EXAMPLES_DEFAULT})
 
 # Имена примеров в одном месте: используются и target'ами, и регистрацией в ctest.
-set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar)
+set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar dijkstra_trace)
 option(GRAPHBASE_ENABLE_NATIVE "Enable -march=native (not portable)" OFF)
 option(GRAPHBASE_USE_OPENMP "Use OpenMP for parallel Floyd-Warshall when available" ON)
+option(GRAPHBASE_ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 # Глобальные настройки не должны переопределять родительский проект при
 # подключении через add_subdirectory/FetchContent.
-if(PROJECT_IS_TOP_LEVEL)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
@@ -49,6 +52,44 @@ else()
         list(APPEND GRAPHBASE_WARNING_FLAGS -march=native)
     endif()
 endif()
+
+# --- Санитайзеры ---
+# Флаги применяются точечно к целям библиотеки, тестов, бенчмарков и примеров,
+# а не через add_compile_options: иначе при add_subdirectory они протекли бы на
+# цели родительского проекта. -fno-sanitize-recover превращает срабатывание
+# UBSan в падение, иначе ctest его не заметит.
+set(GRAPHBASE_SANITIZER_COMPILE_FLAGS)
+set(GRAPHBASE_SANITIZER_LINK_FLAGS)
+if(GRAPHBASE_ENABLE_SANITIZERS)
+    include(CheckCXXCompilerFlag)
+    # check_cxx_compiler_flag зовёт линковку без нашего флага: без рантайма
+    # санитайзеров тест падает на __asan_init. Поэтому флаг дублируется
+    # и на этапе линковки проверки.
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=address,undefined")
+    check_cxx_compiler_flag("-fsanitize=address,undefined" GRAPHBASE_HAS_SANITIZERS)
+    unset(CMAKE_REQUIRED_LINK_OPTIONS)
+    if(NOT GRAPHBASE_HAS_SANITIZERS)
+        message(WARNING
+            "GRAPHBASE_ENABLE_SANITIZERS: toolchain does not support "
+            "-fsanitize=address,undefined; ignoring")
+    else()
+        # -fno-omit-frame-pointer и -fno-sanitize-recover нужны только компилятору:
+        # на линковке достаточно подключить рантайм санитайзеров.
+        set(GRAPHBASE_SANITIZER_COMPILE_FLAGS
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+            -fno-sanitize-recover=undefined)
+        set(GRAPHBASE_SANITIZER_LINK_FLAGS -fsanitize=address,undefined)
+        message(STATUS "Sanitizers enabled: AddressSanitizer + UndefinedBehaviorSanitizer")
+    endif()
+endif()
+
+function(graphbase_enable_sanitizers target)
+    if(GRAPHBASE_SANITIZER_COMPILE_FLAGS)
+        target_compile_options(${target} PRIVATE ${GRAPHBASE_SANITIZER_COMPILE_FLAGS})
+        target_link_options(${target} PRIVATE ${GRAPHBASE_SANITIZER_LINK_FLAGS})
+    endif()
+endfunction()
 
 # --- Зависимости ---
 include(FetchContent)
@@ -85,6 +126,14 @@ target_include_directories(GraphBaseTool
         $<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>
 )
 target_compile_options(GraphBaseTool PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+graphbase_enable_sanitizers(GraphBaseTool)
+# Объекты статической библиотеки инструментированы, поэтому потребителю нужен
+# рантайм санитайзеров. LINK_OPTIONS на STATIC-цели не применяются, а без
+# проброса линковка падает на __asan_init/__ubsan_handle_*. BUILD_INTERFACE
+# оставляет флаг в build tree и не пускает его в установленный экспорт.
+foreach(flag IN LISTS GRAPHBASE_SANITIZER_LINK_FLAGS)
+    target_link_options(GraphBaseTool INTERFACE "$<BUILD_INTERFACE:${flag}>")
+endforeach()
 set_target_properties(GraphBaseTool PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
@@ -100,6 +149,11 @@ if(GRAPHBASE_USE_OPENMP)
         message(STATUS "OpenMP not found: parallel Floyd-Warshall uses std::thread")
     endif()
 endif()
+
+# Fallback без OpenMP использует std::thread: на старых glibc и на BSD/macOS
+# без явной линковки Threads::Threads будет ошибка линковки.
+find_package(Threads REQUIRED)
+target_link_libraries(GraphBaseTool PRIVATE Threads::Threads)
 
 # GetProcessMemoryInfo живёт в psapi: зависимость самой библиотеки, не бенчмарков.
 if(WIN32)
@@ -125,6 +179,7 @@ if(GRAPHBASE_BUILD_TESTS)
     set_target_properties(graphbase_graph_test PROPERTIES OUTPUT_NAME graph_test)
     target_link_libraries(graphbase_graph_test PRIVATE GraphBaseTool Catch2::Catch2WithMain)
     target_compile_options(graphbase_graph_test PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+    graphbase_enable_sanitizers(graphbase_graph_test)
 endif()
 
 # --- Бенчмарки ---
@@ -134,6 +189,7 @@ if(GRAPHBASE_BUILD_BENCHMARKS)
     target_link_libraries(graphbase_performance_test PRIVATE
         GraphBaseTool nlohmann_json::nlohmann_json)
     target_compile_options(graphbase_performance_test PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+    graphbase_enable_sanitizers(graphbase_performance_test)
     if(WIN32)
         target_link_libraries(graphbase_performance_test PRIVATE psapi)
     endif()
@@ -142,8 +198,9 @@ if(GRAPHBASE_BUILD_BENCHMARKS)
     if(BOOST_GRAPH_INCLUDE_DIR)
         add_executable(graphbase_boost_benchmark benchmarks/boost_benchmark.cpp)
         set_target_properties(graphbase_boost_benchmark PROPERTIES OUTPUT_NAME boost_benchmark)
-        target_link_libraries(graphbase_boost_benchmark PRIVATE GraphBaseTool)
+        target_link_libraries(graphbase_boost_benchmark PRIVATE GraphBaseTool Threads::Threads)
         target_compile_options(graphbase_boost_benchmark PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+        graphbase_enable_sanitizers(graphbase_boost_benchmark)
         target_include_directories(graphbase_boost_benchmark PRIVATE "${BOOST_GRAPH_INCLUDE_DIR}")
         if(WIN32)
             target_link_libraries(graphbase_boost_benchmark PRIVATE psapi)
@@ -160,11 +217,12 @@ if(GRAPHBASE_BUILD_EXAMPLES)
         set_target_properties(graphbase_example_${example} PROPERTIES OUTPUT_NAME ${example})
         target_link_libraries(graphbase_example_${example} PRIVATE GraphBaseTool)
         target_compile_options(graphbase_example_${example} PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+        graphbase_enable_sanitizers(graphbase_example_${example})
     endforeach()
 endif()
 
 # --- CTest (регистрируем только когда проект собирается сам по себе) ---
-if(PROJECT_IS_TOP_LEVEL)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     enable_testing()
     if(TARGET graphbase_graph_test)
         add_test(NAME graph_test COMMAND graphbase_graph_test)
@@ -186,7 +244,7 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 # --- Установка (только когда проект собирается сам по себе) ---
-if(PROJECT_IS_TOP_LEVEL)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 install(TARGETS GraphBaseTool EXPORT GraphBaseToolTargets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -207,6 +265,7 @@ write_basic_package_version_file(
 )
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfig.cmake"
     "include(CMakeFindDependencyMacro)\n"
+    "find_dependency(Threads)\n"
 )
 if(GRAPHBASE_USE_OPENMP AND OpenMP_CXX_FOUND)
     file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/GraphBaseToolConfig.cmake"

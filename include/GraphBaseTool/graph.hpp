@@ -20,17 +20,17 @@ namespace routing {
 
 // Направленное ребро взвешенного графа.
 struct Edge {
-    std::size_t from;
-    std::size_t to;
-    double weight;
+    std::size_t from = 0;
+    std::size_t to = 0;
+    double weight = 0.0;
 };
 
 // Результат профилирования одной операции.
 struct ProfilingResult {
     std::string operation_name;
-    std::chrono::nanoseconds duration;
+    std::chrono::nanoseconds duration{0};
     // Прирост RSS за время операции, в байтах. Там, где замер недоступен, — 0.
-    std::size_t memory_delta;
+    std::size_t memory_delta = 0;
 };
 
 // Сводка по собранным метрикам.
@@ -124,6 +124,9 @@ public:
     [[nodiscard]] std::vector<std::size_t> get_negative_cycle() const;
 
     // --- Все пары вершин ---
+    // При отрицательном цикле матрица не является расстояниями кратчайших
+    // путей, но последовательная и параллельная ветки возвращают одинаковый
+    // результат на одном и том же входе.
     [[nodiscard]] std::vector<std::vector<double>> floyd_warshall() const;
     [[nodiscard]] std::vector<std::vector<double>> floyd_warshall_parallel(
         std::size_t num_threads) const;
@@ -140,6 +143,8 @@ public:
     void clear_cache();
 
     // --- Предвыделение памяти ---
+    // Целевой размер применяется и к уже добавленным вершинам, и к тем, что
+    // будут добавлены после вызова.
     void reserve(std::size_t vertices, std::size_t edges);
 
     // --- Статистика ---
@@ -166,6 +171,9 @@ private:
     std::vector<std::vector<InternalEdge>> adjacency_;
     std::size_t vertex_count_ = 0;
     std::size_t edge_count_ = 0;
+    // Целевая ёмкость списка рёбер на вершину из reserve(); применяется в
+    // add_vertex() к вершинам, добавленным после предвыделения.
+    std::size_t reserve_edges_per_vertex_ = 0;
 
     bool caching_enabled_ = false;
     mutable std::unordered_map<std::size_t, std::vector<double>> distance_cache_;

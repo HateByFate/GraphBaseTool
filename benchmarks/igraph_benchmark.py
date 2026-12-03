@@ -1,7 +1,6 @@
 import time
 import os
 import sys
-import json
 import random
 import gc
 import threading
@@ -13,6 +12,11 @@ try:
 except ImportError as exc:  # нет зависимости — пропускаем сравнение, не падаем
     sys.stderr.write(f"[igraph_benchmark] skipped: {exc}\n")
     sys.exit(0)
+
+# Имя библиотеки и общий формат строки — из bench_schema (stdlib-only).
+from bench_schema import emit
+
+LIBRARY = "igraph"
 
 # Устанавливаем кодировку для вывода
 if sys.stdout.encoding != 'utf-8':
@@ -112,7 +116,7 @@ def test_graph_creation():
             "memory_mb": memory_usage,
             "edges": G.ecount()
         }
-        print(json.dumps(result))
+        emit(result, LIBRARY)
 
 def test_dijkstra():
     sizes = [100, 200, 500, 1000]
@@ -129,7 +133,7 @@ def test_dijkstra():
             "memory_mb": memory_usage,
             "edges": G.ecount()
         }
-        print(json.dumps(result))
+        emit(result, LIBRARY)
 
 def test_floyd_warshall():
     sizes = [100, 200, 500, 1000]
@@ -146,7 +150,7 @@ def test_floyd_warshall():
             "memory_mb": memory_usage,
             "edges": G.ecount()
         }
-        print(json.dumps(result))
+        emit(result, LIBRARY)
 
 def test_astar():
     sizes = [100, 200, 500, 1000]
@@ -166,7 +170,7 @@ def test_astar():
             "memory_mb": memory_usage,
             "edges": G.ecount()
         }
-        print(json.dumps(result))
+        emit(result, LIBRARY)
 
 if __name__ == "__main__":
     test_graph_creation()

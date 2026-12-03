@@ -21,15 +21,12 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-# Имя библиотеки по имени скрипта/бинарника.
-LIBRARY_BY_SCRIPT = {
-    "performance_test": "GraphBaseTool",
-    "boost_benchmark": "boost_benchmark",
-    "networkx_benchmark": "networkx",
-    "igraph_benchmark": "igraph",
-}
+# Модуль лежит рядом: запуск как `python3 benchmarks/run_benchmarks.py` кладёт
+# каталог скрипта в sys.path, так что импорт работает без установки пакета.
+from bench_schema import SCHEMA_VERSION, load_schema, validate_row
 
-# Канонические имена для отчёта.
+# Канонические имена для отчёта: строки эмиттеров приходят с собственным
+# `library`, этот словарь приводит встречающиеся написания к одному.
 LIBRARY_ALIASES = {
     "performance_test": "GraphBaseTool",
     "graphbasetool": "GraphBaseTool",
@@ -73,12 +70,15 @@ def run_cpp_benchmark(cpp_path: Path, root: Path):
     except Exception as exc:  # noqa: BLE001 - хотим пропустить любой сбой запуска
         print(f"[skip] {cpp_path.name}: {exc}")
         return None
+    # Диагностика бенчмарка (например, пропущенный размер) — не результаты,
+    # но и не мусор: пробрасываем её в вывод, чтобы она не терялась молча.
+    if result.stderr.strip():
+        print(f"[stderr] {cpp_path.name}:")
+        print(result.stderr.strip())
     if result.returncode != 0:
         print(f"[skip] {cpp_path.name}: код возврата {result.returncode}")
-        if result.stderr.strip():
-            print(result.stderr.strip())
         return None
-    return result.stdout, LIBRARY_BY_SCRIPT.get(stem, stem)
+    return result.stdout
 
 
 def run_py_benchmark(py_path: Path):
@@ -101,23 +101,43 @@ def run_py_benchmark(py_path: Path):
         if result.stderr.strip():
             print(result.stderr.strip().splitlines()[-1])
         return None
-    library = LIBRARY_BY_SCRIPT.get(py_path.stem, py_path.stem)
-    return result.stdout, library
+    return result.stdout
 
 
-def parse_rows(stdout: str, default_library: str):
+def parse_rows(stdout: str, source: str, schema: dict):
+    """Разбирает JSON Lines и проверяет каждую строку по схеме.
+
+    Проверяется сырая строка эмиттера: `library`/`schema_version`/`unit` не
+    дозаполняются до валидации, иначе «эмиттер перестал их печатать» прошло бы
+    незамеченным. Любая непустая не-JSON строка — тоже нарушение: молча
+    пропускать её значит терять точки в отчёте.
+
+    Строка, нарушающая схему, в результаты не попадает, но прогон завершается
+    с ошибкой — молча отдавать неполные данные нельзя.
+    """
     rows = []
-    for line in stdout.splitlines():
+    problems = []
+    for lineno, line in enumerate(stdout.splitlines(), 1):
         line = line.strip()
         if not line:
             continue
+        where = f"{source}:{lineno}"
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
+            problems.append(f"{where}: не JSON-строка: {line[:100]}")
             continue
-        row.setdefault("library", default_library)
+        if not isinstance(row, dict):
+            problems.append(f"{where}: строка не JSON-объект")
+            continue
+        row_problems = validate_row(row, schema, where)
+        if row_problems:
+            problems.extend(row_problems)
+            continue
+        # library у внешних библиотек может отсутствовать в строке, но тогда
+        # это уже ошибка схемы: подставлять имя тут нельзя.
         rows.append(row)
-    return rows
+    return rows, problems
 
 
 def normalize_lib(name: str) -> str:
@@ -273,24 +293,48 @@ def main() -> int:
     targets += [bench_dir / "boost_benchmark.cpp", bench_dir / "performance_test.cpp"]
 
     results = []
+    problems = []
+    try:
+        schema = load_schema()
+    except OSError as exc:
+        sys.stderr.write(f"[schema] не прочитать схему: {exc}\n")
+        return 1
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"[schema] схема benchmarks/schema/benchmark_row.schema.json — невалидный JSON: {exc}\n")
+        return 1
     for target in targets:
         if not target.is_file():
             print(f"[skip] нет файла {target.name}")
             continue
-        output = (
+        stdout = (
             run_cpp_benchmark(target, root)
             if target.suffix == ".cpp"
             else run_py_benchmark(target)
         )
-        if output is None:
+        if stdout is None:
             continue
-        stdout, library = output
-        rows = parse_rows(stdout, library)
+        rows, row_problems = parse_rows(stdout, target.name, schema)
+        problems.extend(row_problems)
         if not rows:
-            print(f"[skip] {target.name}: нет результатов (зависимость не установлена?)")
+            if row_problems:
+                print(f"[fail] {target.name}: все строки нарушают схему (см. ниже)")
+            else:
+                print(f"[skip] {target.name}: нет результатов (зависимость не установлена?)")
             continue
         print(f"[ok] {target.name}: {len(rows)} строк")
         results.extend(rows)
+
+    # Сначала схема, потом «пусто»: иначе расхождение эмиттера со схемой
+    # маскируется под «зависимости не установлены», и настоящая причина теряется.
+    if problems:
+        for problem in problems:
+            sys.stderr.write(f"[schema] {problem}\n")
+        sys.stderr.write(
+            f"[schema] нарушений: {len(problems)} — эмиттер печатает формат "
+            f"schema_version {SCHEMA_VERSION}? Отчёт не записан: неполные данные "
+            "не должны попадать в артефакты.\n"
+        )
+        return 1
 
     if not results:
         print("Нет результатов: соберите проект и/или установите зависимости.")

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/HateByFate/GraphBaseTool/blob/dev/benchmarks/schema/benchmark_row.schema.json",
+  "title": "GraphBaseTool benchmark row",
+  "description": "Одна строка JSON Lines из вывода бенчмарка. Источник правды для формата: сюда смотрят performance_test.cpp, boost_benchmark.cpp, python-бенчмарки и validate_benchmarks.py.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "unit",
+    "library",
+    "operation",
+    "size",
+    "edges",
+    "time_ms"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Версия формата строки. Меняется только при несовместимом изменении полей.",
+      "type": "integer",
+      "const": 1
+    },
+    "unit": {
+      "description": "Единица времени. Зафиксирована как «ms», чтобы имя time_ms не расходилось с содержимым.",
+      "type": "string",
+      "const": "ms"
+    },
+    "library": {
+      "description": "Кто произвёл замер: GraphBaseTool, boost_benchmark, networkx, igraph.",
+      "type": "string",
+      "minLength": 1
+    },
+    "operation": {
+      "description": "Имя операции, например dijkstra или floyd_warshall_parallel.",
+      "type": "string",
+      "minLength": 1
+    },
+    "size": {
+      "description": "Число вершин в датасете.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "edges": {
+      "description": "Число рёбер в датасете.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "time_ms": {
+      "description": "Медиана времени операции в миллисекундах.",
+      "type": "number",
+      "minimum": 0
+    },
+    "memory_mb": {
+      "description": "Дельта RSS во время операции, МБ. 0 — платформа не умеет мерить. Отрицательное значение допустимо: RSS может уменьшиться, если аллокатор вернул страницы ОС; это честный замер, а не ошибка.",
+      "type": "number"
+    },
+    "seed": {
+      "description": "Seed синтетического датасета, если он детерминирован.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "threads": {
+      "description": "Число потоков параллельной операции.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "alias_of": {
+      "description": "Операция, на которую это имя — переадресация (замера отдельной реализации нет).",
+      "type": "string",
+      "minLength": 1
+    },
+    "error": {
+      "description": "Диагностическая строка, если операция не выполнилась.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}
