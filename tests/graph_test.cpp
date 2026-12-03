@@ -3,10 +3,12 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -211,6 +213,183 @@ TEST_CASE("Dijkstra rejects negative weights", "[graph][dijkstra][validation]") 
 
     REQUIRE_THROWS_AS(graph.dijkstra(0), std::invalid_argument);
     REQUIRE_THROWS_AS(graph.a_star(0, 1, heuristic_zero), std::invalid_argument);
+}
+
+TEST_CASE("Negative weight counter follows mutations",
+          "[graph][dijkstra][cache][validation]") {
+    Graph graph;
+    const auto a = graph.add_vertex();
+    const auto b = graph.add_vertex();
+    const auto c = graph.add_vertex();
+    graph.add_edge({a, b, 1.0});
+
+    // Первый вызов убеждается, что отрицательных весов нет.
+    REQUIRE(graph.dijkstra(a)[b] == Catch::Approx(1.0));
+
+    // update_edge_weight обновляет счётчик: отрицательный вес обязан ловиться.
+    graph.update_edge_weight(a, b, -2.0);
+    REQUIRE_THROWS_AS(graph.dijkstra(a), std::invalid_argument);
+    REQUIRE_THROWS_AS(graph.a_star(a, b, heuristic_zero), std::invalid_argument);
+
+    // Возврат к неотрицательному весу — снова можно считать.
+    graph.update_edge_weight(a, b, 3.0);
+    REQUIRE(graph.dijkstra(a)[b] == Catch::Approx(3.0));
+
+    // add_edge и remove_edge тоже ведут счётчик.
+    graph.add_edge({b, c, -1.0});
+    REQUIRE_THROWS_AS(graph.dijkstra(a), std::invalid_argument);
+    REQUIRE(graph.remove_edge(b, c));
+    REQUIRE(std::isinf(graph.dijkstra(a)[c]));
+}
+
+TEST_CASE("Dijkstra matches Bellman-Ford on random non-negative graphs",
+          "[graph][dijkstra][random]") {
+    std::mt19937_64 rng(20261203);
+    std::uniform_real_distribution<double> weight(0.0, 10.0);
+
+    for (int trial = 0; trial < 25; ++trial) {
+        const std::size_t n = 2 + rng() % 14;
+        Graph graph;
+        for (std::size_t i = 0; i < n; ++i) {
+            graph.add_vertex();
+        }
+        for (std::size_t from = 0; from < n; ++from) {
+            for (std::size_t to = 0; to < n; ++to) {
+                if (from != to && rng() % 4 == 0) {
+                    graph.add_edge({from, to, weight(rng)});
+                }
+            }
+        }
+
+        const auto start = rng() % n;
+        const auto dijkstra = graph.dijkstra(start);
+        const auto [bellman_ford, has_cycle] = graph.bellman_ford(start);
+        REQUIRE_FALSE(has_cycle);
+        REQUIRE(dijkstra.size() == bellman_ford.size());
+        for (std::size_t vertex = 0; vertex < n; ++vertex) {
+            if (std::isinf(bellman_ford[vertex])) {
+                REQUIRE(std::isinf(dijkstra[vertex]));
+            } else {
+                REQUIRE(dijkstra[vertex] == Catch::Approx(bellman_ford[vertex]));
+            }
+        }
+    }
+}
+
+TEST_CASE("Dijkstra handles many equal weights", "[graph][dijkstra][edge-cases]") {
+    // Цепочка из 1000 вершин с одинаковым весом: максимум decrease-key подряд.
+    Graph graph;
+    const std::size_t n = 1000;
+    for (std::size_t i = 0; i < n; ++i) {
+        graph.add_vertex();
+    }
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        graph.add_edge({i, i + 1, 1.0});
+    }
+
+    const auto distances = graph.dijkstra(0);
+    REQUIRE(distances.size() == n);
+    for (std::size_t i = 0; i < n; ++i) {
+        REQUIRE(distances[i] == Catch::Approx(static_cast<double>(i)));
+    }
+}
+
+namespace {
+
+// Эталонный Флойд-Уоршелл без снимков строки: для ациклического графа
+// (рёбра только вперёд) он обязан совпадать с библиотечным.
+std::vector<std::vector<double>> reference_floyd(const Graph& graph, std::size_t n) {
+    std::vector<std::vector<double>> dist(n, std::vector<double>(n, kInf));
+    for (std::size_t i = 0; i < n; ++i) {
+        dist[i][i] = 0.0;
+    }
+    for (std::size_t from = 0; from < n; ++from) {
+        for (const auto& edge : graph.get_neighbors(from)) {
+            dist[from][edge.to] = std::min(dist[from][edge.to], edge.weight);
+        }
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) {
+                if (dist[i][k] == kInf || dist[k][j] == kInf) {
+                    continue;
+                }
+                dist[i][j] = std::min(dist[i][j], dist[i][k] + dist[k][j]);
+            }
+        }
+    }
+    return dist;
+}
+
+}  // namespace
+
+TEST_CASE("Floyd-Warshall matches reference with negative acyclic weights",
+          "[graph][floyd][random]") {
+    std::mt19937_64 rng(42);
+    std::uniform_real_distribution<double> weight(-5.0, 10.0);
+
+    for (int trial = 0; trial < 10; ++trial) {
+        const std::size_t n = 3 + rng() % 10;
+        Graph graph;
+        for (std::size_t i = 0; i < n; ++i) {
+            graph.add_vertex();
+        }
+        // Рёбра только вперёд: циклов нет, отрицательный цикл невозможен.
+        for (std::size_t from = 0; from < n; ++from) {
+            for (std::size_t to = from + 1; to < n; ++to) {
+                if (rng() % 2 == 0) {
+                    graph.add_edge({from, to, weight(rng)});
+                }
+            }
+        }
+
+        const auto expected = reference_floyd(graph, n);
+        const auto serial = graph.floyd_warshall();
+        REQUIRE(serial.size() == n);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) {
+                if (std::isinf(expected[i][j])) {
+                    REQUIRE(std::isinf(serial[i][j]));
+                } else {
+                    REQUIRE(serial[i][j] == Catch::Approx(expected[i][j]));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Parallel Floyd-Warshall matches serial on a large acyclic graph",
+          "[graph][floyd][parallel][random]") {
+    // 300 вершин — выше kParallelThreshold, поэтому задействован именно
+    // параллельный проход с новым циклом без ветвлений.
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> weight(-5.0, 10.0);
+    const std::size_t n = 300;
+
+    Graph graph;
+    for (std::size_t i = 0; i < n; ++i) {
+        graph.add_vertex();
+    }
+    for (std::size_t from = 0; from < n; ++from) {
+        for (std::size_t to = from + 1; to < n; ++to) {
+            if (rng() % 8 == 0) {
+                graph.add_edge({from, to, weight(rng)});
+            }
+        }
+    }
+
+    const auto serial = graph.floyd_warshall();
+    const auto parallel = graph.floyd_warshall_parallel(4);
+    REQUIRE(serial.size() == n);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < n; ++j) {
+            if (std::isinf(serial[i][j])) {
+                REQUIRE(std::isinf(parallel[i][j]));
+            } else {
+                REQUIRE(parallel[i][j] == Catch::Approx(serial[i][j]));
+            }
+        }
+    }
 }
 
 TEST_CASE("A* finds path and reports unreachable", "[graph][a-star]") {

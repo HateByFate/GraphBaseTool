@@ -117,6 +117,24 @@ int main() {
 При multi-config сборке (MSVC) исполняемые файлы лежат в `build/bin/Release/`
 и имеют расширение `.exe`, например `build\bin\Release\grid_astar.exe`.
 
+### Интеграция в C++-приложение
+
+`integrations/cpp` — отдельный проект-потребитель: `find_package(GraphBaseTool
+CONFIG REQUIRED)` плюс `GraphBaseTool::GraphBaseTool`, без `add_subdirectory`.
+Диспетчер доставки читает улицы из DOT и координаты из CSV, строит порядок
+объезда по Dijkstra, проводит плечи через A* и пересчитывает маршрут после
+изменения веса ребра (кэш инвалидируется).
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j"$(nproc)"
+cmake -S integrations/cpp -B build-cpp -DCMAKE_PREFIX_PATH="$PWD/build"
+cmake --build build-cpp -j"$(nproc)"
+./build-cpp/delivery_router integrations/cpp/data/city.dot \
+    integrations/cpp/data/city_coords.csv 0 4 7 11
+```
+
+Подробности и JSON-отчёт — в `integrations/cpp/README.md`.
+
 ## CLI
 
 `graphbase` — тонкая обёртка над библиотекой: читает граф, печатает результат
@@ -212,6 +230,7 @@ python3 scripts/check_baseline.py          # сравнить с benchmarks/base
 - Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
 - План развития: `docs/ROADMAP.md`
 - Производительность стенда: `docs/PERFORMANCE.md`
+- Сравнение с Boost.Graph, `networkx` и `igraph`: `docs/COMPARISON.md`
 - История версий: `CHANGELOG.md`
 
 ## Структура проекта
@@ -225,12 +244,16 @@ GraphBaseTool/
 ├── tests/dot_test.cpp
 ├── tests/cli_test.cpp
 ├── examples/
+├── integrations/
+│   ├── cpp/
+│   └── python/
 ├── benchmarks/
 ├── scripts/
 ├── docs/
 │   ├── ARCHITECTURE_AND_API.md
 │   ├── ROADMAP.md
 │   ├── PERFORMANCE.md
+│   ├── COMPARISON.md
 │   └── images/dijkstra_grid.gif
 ├── .github/workflows/ci.yml
 ├── CMakeLists.txt
