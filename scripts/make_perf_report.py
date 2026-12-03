@@ -12,150 +12,39 @@ from __future__ import annotations
 
 import argparse
 import json
-import platform
 import statistics
-import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
-# Схема строк бенчмарка живёт в benchmarks/: отчёт не должен молча принимать
-# строки, которые CI считает невалидными.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
-from bench_schema import load_schema, validate_row  # noqa: E402
-
-BINARY_NAME = "performance_test"
-
-# Порядок операций в отчёте: от дешёвых к самым дорогим.
-OPERATION_ORDER = [
-    "graph_creation",
-    "dijkstra",
-    "dijkstra_optimized",
-    "a_star",
-    "a_star_optimized",
-    "bellman_ford",
-    "negative_cycle",
-    "floyd_warshall",
-    "floyd_warshall_parallel",
-]
-
-
-def find_binary(root: Path, explicit: str | None) -> Path | None:
-    if explicit:
-        path = Path(explicit)
-        return path if path.is_file() else None
-    candidates = []
-    for folder in ("build/bin", "build/bin/Release", "build/Release", "build"):
-        candidates.append(root / folder / BINARY_NAME)
-        candidates.append(root / folder / (BINARY_NAME + ".exe"))
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
-
-
-def cpu_model() -> str:
-    cpuinfo = Path("/proc/cpuinfo")
-    if cpuinfo.is_file():
-        for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.lower().startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    return platform.processor() or "неизвестно"
-
-
-def compiler_line(root: Path) -> str:
-    for key in ("CMAKE_CXX_COMPILER:FILEPATH", "CMAKE_CXX_COMPILER:STRING"):
-        value = cmake_cache_value(root, key)
-        if value:
-            candidate = value
-            break
-    else:
-        candidate = "c++"
-    for executable in (candidate, "c++", "g++"):
-        try:
-            result = subprocess.run([executable, "--version"], capture_output=True,
-                                    text=True, check=False)
-        except OSError:
-            continue
-        if result.returncode == 0 and result.stdout:
-            return result.stdout.splitlines()[0].strip()
-    return "неизвестно"
-
-
-def cmake_cache_value(root: Path, key: str) -> str | None:
-    cache = root / "build" / "CMakeCache.txt"
-    if not cache.is_file():
-        return None
-    # Строки кэша выглядят как KEY:TYPE=VALUE.
-    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("//") or "=" not in line:
-            continue
-        name, value = line.split("=", 1)
-        if name.split(":", 1)[0] == key:
-            return value
-    return None
-
-
-def collect_runs(binary: Path, runs: int) -> dict[tuple[str, int], dict]:
-    samples: dict[tuple[str, int], dict] = {}
-    schema = load_schema()
-    for _ in range(runs):
-        result = subprocess.run(
-            [str(binary)], capture_output=True, text=True, encoding="utf-8", check=False
-        )
-        if result.returncode != 0:
-            sys.stderr.write(result.stderr)
-            raise SystemExit(f"{binary} завершился с кодом {result.returncode}")
-        for lineno, line in enumerate(result.stdout.splitlines(), 1):
-            line = line.strip()
-            if not line:
-                continue
-            # Любая непустая не-JSON строка — расхождение с CI: молча
-            # пропустив её, отчёт принял бы неполный прогон за полный.
-            if not line.startswith("{"):
-                sys.stderr.write(f"[schema] {binary.name}:{lineno}: не JSON-строка: {line[:100]}\n")
-                raise SystemExit(f"строка {lineno} не является JSON-строкой бенчмарка")
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
-                sys.stderr.write(f"[schema] {binary.name}:{lineno}: не JSON: {exc}\n")
-                raise SystemExit(f"строка {lineno} не разбирается как JSON") from None
-            problems = validate_row(row, schema, f"{binary.name}:{lineno}")
-            if problems:
-                sys.stderr.write("\n".join(f"[schema] {p}" for p in problems) + "\n")
-                raise SystemExit(f"строка {lineno} не соответствует схеме бенчмарка")
-            key = (str(row["operation"]), int(row["size"]))
-            entry = samples.setdefault(key, {"edges": row.get("edges"), "times": [],
-                                             "seed": row.get("seed"),
-                                             "threads": row.get("threads"),
-                                             "alias_of": row.get("alias_of")})
-            entry["times"].append(float(row["time_ms"]))
-            if entry["edges"] is None:
-                entry["edges"] = row.get("edges")
-            for field in ("seed", "threads", "alias_of"):
-                if entry[field] is None:
-                    entry[field] = row.get(field)
-    return samples
+# Общие хелперы и схема строк бенчмарка: один источник и для отчёта, и для
+# сравнения с baseline (scripts/check_baseline.py).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from perf_common import (  # noqa: E402
+    BINARY_NAME,
+    DEFAULT_NOISY_BELOW_MS,
+    DEFAULT_NOISY_THRESHOLD,
+    DEFAULT_RUNS,
+    DEFAULT_THRESHOLD,
+    OPERATION_ORDER,
+    BenchmarkError,
+    build_baseline,
+    collect_runs,
+    find_binary,
+    stand_info,
+    write_baseline,
+    write_text_atomic,
+)
 
 
 def format_ms(value: float) -> str:
     return f"{value:.3f}" if value < 10 else f"{value:.1f}"
 
 
-def openmp_state(root: Path) -> str:
-    enabled = cmake_cache_value(root, "GRAPHBASE_USE_OPENMP")
-    flags = cmake_cache_value(root, "OpenMP_CXX_FLAGS")
-    if enabled == "ON":
-        return f"включена ({flags})" if flags else "ON, но OpenMP не найден"
-    if enabled == "OFF":
-        return "выключена"
-    return "неизвестно"
-
-
 def render_report(samples: dict[tuple[str, int], dict], runs: int, root: Path) -> str:
-    seed = next((entry["seed"] for entry in samples.values() if entry["seed"] is not None), "—")
-    threads = sorted({entry["threads"] for entry in samples.values()
-                      if entry["threads"] is not None})
+    stand = stand_info(root, samples)
+    seed = stand["seed"] if stand["seed"] is not None else "—"
+    threads = stand["threads"]
     has_aliases = any(entry["alias_of"] for entry in samples.values())
 
     lines = [
@@ -174,11 +63,11 @@ def render_report(samples: dict[tuple[str, int], dict], runs: int, root: Path) -
         "",
         "| Параметр | Значение |",
         "|---|---|",
-        f"| CPU | {cpu_model()} |",
-        f"| ОС | {platform.system()} {platform.release()} |",
-        f"| Компилятор | {compiler_line(root)} |",
-        f"| Сборка | {cmake_cache_value(root, 'CMAKE_BUILD_TYPE') or 'неизвестно'} |",
-        f"| OpenMP | {openmp_state(root)} |",
+        f"| CPU | {stand['cpu']} |",
+        f"| ОС | {stand['os']} |",
+        f"| Компилятор | {stand['compiler']} |",
+        f"| Сборка | {stand['build']} |",
+        f"| OpenMP | {stand['openmp']} |",
         f"| Seed датасета | {seed} |",
         f"| Потоки floyd_warshall_parallel | {', '.join(str(t) for t in threads) or '—'} |",
         f"| Прогонов на точку | {runs} |",
@@ -226,6 +115,41 @@ def render_report(samples: dict[tuple[str, int], dict], runs: int, root: Path) -
         "Датасет задаётся `GRAPHBASE_BENCH_SEED` (по умолчанию — фиксированное",
         "значение, оно печатается в каждой JSON-строке бенчмарка).",
         "",
+        "## Baseline и правило обновления",
+        "",
+        "`benchmarks/baseline.json` — медианы этого отчёта на стенде выше, точка",
+        "отсчёта для вопроса «стало ли хуже»:",
+        "",
+        "```sh",
+        "python3 scripts/check_baseline.py",
+        "```",
+        "",
+        "Скрипт прогоняет `performance_test` N раз, берёт медианы и сравнивает с",
+        f"baseline. Порог регрессии — ×{DEFAULT_THRESHOLD:g} (для точек дешевле",
+        f"{DEFAULT_NOISY_BELOW_MS:g} мс — ×{DEFAULT_NOISY_THRESHOLD:g}, там фиксированные",
+        "накладные `profile_operation` сравнимы с самой операцией). Другой seed —",
+        "ошибка (датасеты разные), другой CPU/компилятор/флаги — предупреждение:",
+        "числа сравнимы только в пределах одного стенда.",
+        "",
+        "Baseline обновляется только когда старые числа перестали быть сравнимой",
+        "точкой отсчёта:",
+        "",
+        "- изменился алгоритм или его сложность — осознанно, а не «чтобы позеленело»;",
+        "- изменился стенд: CPU, ОС, компилятор, флаги сборки, OpenMP;",
+        "- изменился датасет: seed или генератор рёбер.",
+        "",
+        "Не обновляется, чтобы погасить регрессию: сначала выясняется причина, потом",
+        "либо чинится код, либо baseline осознанно сдвигается. Отчёт и baseline",
+        "пишутся одной командой — из одного прогона, чтобы цифры совпадали:",
+        "",
+        "```sh",
+        "python3 scripts/make_perf_report.py --runs 7 --write-baseline --note \"причина\"",
+        "```",
+        "",
+        "Проверка baseline не входит в CI: раннеры GitHub — другой стенд, сравнение",
+        "давало бы ложные регрессии. Это локальный инструмент перед релизом и после",
+        "изменений в горячем пути.",
+        "",
         "## Оговорки",
         "",
         "- Каждая точка — один вызов операции, поэтому шум заметен; медиана по",
@@ -239,7 +163,10 @@ def render_report(samples: dict[tuple[str, int], dict], runs: int, root: Path) -
         "  подготовленному списку рёбер; генерация датасета (`shuffle`, веса) в",
         "  замер не входит.",
         "- `floyd_warshall_parallel` запускается с фиксированным числом потоков",
-        "  (`kParallelThreads` в `benchmarks/performance_test.cpp`).",
+        "  (`kParallelThreads` в `benchmarks/performance_test.cpp`). На графах",
+        "  меньше 256 вершин он уходит в последовательный проход",
+        "  (`kParallelThreshold` в `src/graph.cpp`), поэтому точки 100/200 —",
+        "  фактически тот же `floyd_warshall`, а не ускорение.",
         "- Датасеты синтетические (`prepare_edges`, рёбра = 2×вершин), а не",
         "  реальные дорожные графы.",
         "- `floyd_warshall` — O(N³) по времени и O(N²) по памяти; на 1000 вершин",
@@ -249,13 +176,23 @@ def render_report(samples: dict[tuple[str, int], dict], runs: int, root: Path) -
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Собрать docs/PERFORMANCE.md из реального прогона")
+    parser = argparse.ArgumentParser(
+        description="Собрать docs/PERFORMANCE.md и benchmarks/baseline.json из реального прогона")
     parser.add_argument("--binary", help="путь к performance_test (по умолчанию ищем в build/)")
-    parser.add_argument("--runs", type=int, default=7, help="сколько раз прогнать бенчмарк")
+    parser.add_argument("--runs", type=int, default=DEFAULT_RUNS,
+                        help=f"сколько раз прогнать бенчмарк (по умолчанию {DEFAULT_RUNS})")
     parser.add_argument("--out", default="docs/PERFORMANCE.md", help="куда записать отчёт")
+    parser.add_argument("--write-baseline", action="store_true",
+                        help="записать benchmarks/baseline.json из этого же прогона")
+    parser.add_argument("--baseline-out", default="benchmarks/baseline.json",
+                        help="куда записать baseline (по умолчанию benchmarks/baseline.json)")
+    parser.add_argument("--note", default="",
+                        help="причина обновления baseline (обязательна с --write-baseline)")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs должен быть >= 1")
+    if args.write_baseline and not args.note:
+        parser.error("--write-baseline требует --note: причина обновления baseline")
 
     root = Path(__file__).resolve().parent.parent
     binary = find_binary(root, args.binary)
@@ -265,7 +202,11 @@ def main() -> int:
             "или передай --binary\n")
         return 1
 
-    samples = collect_runs(binary, args.runs)
+    try:
+        samples = collect_runs(binary, args.runs)
+    except BenchmarkError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
     if not samples:
         sys.stderr.write("бенчмарк не выдал ни одной JSON-строки\n")
         return 1
@@ -284,9 +225,36 @@ def main() -> int:
     out_path = Path(args.out)
     if not out_path.is_absolute():
         out_path = root / out_path
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(render_report(samples, args.runs, root), encoding="utf-8")
+    report_text = render_report(samples, args.runs, root)
+
+    baseline_path = None
+    baseline_data = None
+    if args.write_baseline:
+        baseline_path = Path(args.baseline_out)
+        if not baseline_path.is_absolute():
+            baseline_path = root / baseline_path
+        existing = None
+        if baseline_path.is_file():
+            try:
+                existing = json.loads(baseline_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                # Битый baseline не должен молча потерять дату создания:
+                # честнее продолжить и перезаписать, но сказать об этом.
+                sys.stderr.write(f"{baseline_path}: старый baseline не разбирается, "
+                                 "created будет сегодняшним\n")
+        baseline_data = build_baseline(samples, stand_info(root, samples), args.runs,
+                                       args.note,
+                                       existing if isinstance(existing, dict) else None)
+
+    # Baseline пишется первым: пара «отчёт + точка отсчёта» должна быть из одного
+    # прогона, а атомарная запись не оставит полуфайл при обрыве.
+    if baseline_data is not None:
+        write_baseline(baseline_path, baseline_data)
+    write_text_atomic(out_path, report_text)
     print(f"точек: {len(samples)}, прогонов: {args.runs}, отчёт: {out_path}")
+    if baseline_data is not None:
+        print(f"baseline: {len(baseline_data['rows'])} точек, прогонов: {args.runs}, "
+              f"файл: {baseline_path}")
     return 0
 
 

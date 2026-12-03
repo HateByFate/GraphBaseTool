@@ -155,6 +155,14 @@ python3 benchmarks/run_benchmarks.py                 # всё, что устан
 python3 benchmarks/run_benchmarks.py --skip-external  # только C++
 ```
 
+Проверка «стало ли хуже» относительно зафиксированного замера на этом стенде:
+
+```bash
+python3 scripts/check_baseline.py          # сравнить с benchmarks/baseline.json
+```
+
+Правило обновления baseline — в `docs/PERFORMANCE.md`.
+
 Подробности — в `benchmarks/README.md`.
 
 ## Документация
