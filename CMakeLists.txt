@@ -9,15 +9,18 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(GRAPHBASE_TESTS_DEFAULT ON)
     set(GRAPHBASE_BENCHMARKS_DEFAULT ON)
     set(GRAPHBASE_EXAMPLES_DEFAULT ON)
+    set(GRAPHBASE_CLI_DEFAULT ON)
 else()
     set(GRAPHBASE_TESTS_DEFAULT OFF)
     set(GRAPHBASE_BENCHMARKS_DEFAULT OFF)
     set(GRAPHBASE_EXAMPLES_DEFAULT OFF)
+    set(GRAPHBASE_CLI_DEFAULT OFF)
 endif()
 
 option(GRAPHBASE_BUILD_TESTS "Build Catch2 unit tests" ${GRAPHBASE_TESTS_DEFAULT})
 option(GRAPHBASE_BUILD_BENCHMARKS "Build benchmark executables" ${GRAPHBASE_BENCHMARKS_DEFAULT})
 option(GRAPHBASE_BUILD_EXAMPLES "Build example programs" ${GRAPHBASE_EXAMPLES_DEFAULT})
+option(GRAPHBASE_BUILD_CLI "Build the graphbase command-line tool" ${GRAPHBASE_CLI_DEFAULT})
 
 # Имена примеров в одном месте: используются и target'ами, и регистрацией в ctest.
 set(GRAPHBASE_EXAMPLES road_routing negative_weights grid_astar dijkstra_trace)
@@ -160,6 +163,24 @@ if(WIN32)
     target_link_libraries(GraphBaseTool PRIVATE psapi)
 endif()
 
+# --- CLI ---
+# Логика вынесена в статическую библиотеку: тесты зовут run() напрямую, без
+# запуска процессов и поиска бинаря в build tree.
+if(GRAPHBASE_BUILD_CLI)
+    add_library(graphbase_cli STATIC cli/graphbase_cli.cpp)
+    target_include_directories(graphbase_cli PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cli>)
+    target_link_libraries(graphbase_cli PUBLIC GraphBaseTool PRIVATE nlohmann_json::nlohmann_json)
+    target_compile_options(graphbase_cli PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+    target_compile_definitions(graphbase_cli PRIVATE GRAPHBASE_CLI_VERSION="${PROJECT_VERSION}")
+    graphbase_enable_sanitizers(graphbase_cli)
+
+    add_executable(graphbase cli/main.cpp)
+    target_link_libraries(graphbase PRIVATE graphbase_cli)
+    target_compile_options(graphbase PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+    graphbase_enable_sanitizers(graphbase)
+endif()
+
 # --- Тесты ---
 if(GRAPHBASE_BUILD_TESTS)
     find_package(Catch2 3 CONFIG QUIET)
@@ -175,11 +196,20 @@ if(GRAPHBASE_BUILD_TESTS)
         FetchContent_MakeAvailable(Catch2)
     endif()
 
-    add_executable(graphbase_graph_test tests/graph_test.cpp)
+    add_executable(graphbase_graph_test tests/graph_test.cpp tests/dot_test.cpp)
     set_target_properties(graphbase_graph_test PROPERTIES OUTPUT_NAME graph_test)
     target_link_libraries(graphbase_graph_test PRIVATE GraphBaseTool Catch2::Catch2WithMain)
     target_compile_options(graphbase_graph_test PRIVATE ${GRAPHBASE_WARNING_FLAGS})
     graphbase_enable_sanitizers(graphbase_graph_test)
+
+    if(TARGET graphbase_cli)
+        add_executable(graphbase_cli_test tests/cli_test.cpp)
+        set_target_properties(graphbase_cli_test PROPERTIES OUTPUT_NAME cli_test)
+        target_link_libraries(graphbase_cli_test PRIVATE graphbase_cli
+            nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+        target_compile_options(graphbase_cli_test PRIVATE ${GRAPHBASE_WARNING_FLAGS})
+        graphbase_enable_sanitizers(graphbase_cli_test)
+    endif()
 endif()
 
 # --- Бенчмарки ---
@@ -227,6 +257,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(TARGET graphbase_graph_test)
         add_test(NAME graph_test COMMAND graphbase_graph_test)
     endif()
+    if(TARGET graphbase_cli_test)
+        add_test(NAME cli_test COMMAND graphbase_cli_test)
+    endif()
     if(TARGET graphbase_performance_test)
         add_test(NAME performance_test COMMAND graphbase_performance_test)
         set_tests_properties(performance_test PROPERTIES LABELS "benchmark" TIMEOUT 300)
@@ -251,6 +284,9 @@ install(TARGETS GraphBaseTool EXPORT GraphBaseToolTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(TARGET graphbase)
+    install(TARGETS graphbase RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(EXPORT GraphBaseToolTargets
     FILE GraphBaseToolTargets.cmake
     NAMESPACE GraphBaseTool::

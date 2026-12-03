@@ -44,6 +44,481 @@ std::string trim_left(const std::string& line) {
     return std::string(first, line.end());
 }
 
+// ---------------------------------------------------------------------------
+// DOT: подмножество Graphviz, достаточное, чтобы читать собственный to_dot()
+// ---------------------------------------------------------------------------
+// Поддерживается только `digraph`: вершины-идентификаторы (числа, имена,
+// строки в кавычках), цепочки `a -> b -> c`, атрибуты `[weight=2.5]`
+// (`label` — синоним, как в экспорте), комментарии `//`, `/* */`, `#`.
+// Неориентированный `graph`, `--` и подграфы — ошибка входных данных:
+// молча угадывать направление рёбер хуже, чем отказаться.
+
+enum class DotTokenType {
+    identifier,
+    arrow,
+    dash_dash,
+    lbrace,
+    rbrace,
+    lbracket,
+    rbracket,
+    semicolon,
+    comma,
+    equals,
+    end,
+};
+
+struct DotToken {
+    DotTokenType type = DotTokenType::end;
+    std::string text;
+    std::size_t line = 0;
+    // Ключевые слова (digraph, graph, node, edge, subgraph) распознаются
+    // только среди неквотированных идентификаторов: `"edge"` — это вершина.
+    bool quoted = false;
+};
+
+bool is_dot_name_char(unsigned char c) {
+    // Байты ≥ 0x80 — часть UTF-8, поэтому кириллица в имени вершины проходит;
+    // иначе любой файл с не-ASCII именем падал бы на «неожиданном символе».
+    return std::isalnum(c) != 0 || c == '_' || c == '.' || c >= 0x80;
+}
+
+std::vector<DotToken> dot_tokenize(const std::string& source, const std::string& filename) {
+    std::vector<DotToken> tokens;
+    std::size_t line = 1;
+    std::size_t pos = 0;
+
+    // BOM от редакторов Windows — не часть DOT: иначе первый токен не
+    // распознаётся как `digraph`.
+    if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
+        static_cast<unsigned char>(source[1]) == 0xBB &&
+        static_cast<unsigned char>(source[2]) == 0xBF) {
+        pos = 3;
+    }
+
+    const auto fail_at = [&](std::size_t at_line, const std::string& message) {
+        throw std::invalid_argument(filename + ":" + std::to_string(at_line) + ": " + message);
+    };
+    const auto push = [&](DotTokenType type) {
+        tokens.push_back(DotToken{type, {}, line, false});
+    };
+
+    while (pos < source.size()) {
+        const unsigned char c = static_cast<unsigned char>(source[pos]);
+
+        if (c == '\n') {
+            ++line;
+            ++pos;
+            continue;
+        }
+        if (std::isspace(c) != 0) {
+            ++pos;
+            continue;
+        }
+        if (c == '#' || (c == '/' && pos + 1 < source.size() && source[pos + 1] == '/')) {
+            while (pos < source.size() && source[pos] != '\n') {
+                ++pos;
+            }
+            continue;
+        }
+        if (c == '/' && pos + 1 < source.size() && source[pos + 1] == '*') {
+            pos += 2;
+            bool closed = false;
+            while (pos < source.size()) {
+                if (source[pos] == '\n') {
+                    ++line;
+                }
+                if (source[pos] == '*' && pos + 1 < source.size() && source[pos + 1] == '/') {
+                    pos += 2;
+                    closed = true;
+                    break;
+                }
+                ++pos;
+            }
+            if (!closed) {
+                fail_at(line, "незакрытый комментарий /*");
+            }
+            continue;
+        }
+
+        switch (c) {
+            case '{': push(DotTokenType::lbrace); ++pos; continue;
+            case '}': push(DotTokenType::rbrace); ++pos; continue;
+            case '[': push(DotTokenType::lbracket); ++pos; continue;
+            case ']': push(DotTokenType::rbracket); ++pos; continue;
+            case ';': push(DotTokenType::semicolon); ++pos; continue;
+            case ',': push(DotTokenType::comma); ++pos; continue;
+            case '=': push(DotTokenType::equals); ++pos; continue;
+            case ':': fail_at(line, "порты вершин (a:port) не поддерживаются"); break;
+            default: break;
+        }
+
+        if (c == '-' && pos + 1 < source.size()) {
+            if (source[pos + 1] == '>') {
+                push(DotTokenType::arrow);
+                pos += 2;
+                continue;
+            }
+            if (source[pos + 1] == '-') {
+                push(DotTokenType::dash_dash);
+                pos += 2;
+                continue;
+            }
+        }
+        if (c == '"') {
+            ++pos;
+            std::string text;
+            bool closed = false;
+            while (pos < source.size()) {
+                const char ch = source[pos];
+                if (ch == '"') {
+                    ++pos;
+                    closed = true;
+                    break;
+                }
+                if (ch == '\n') {
+                    fail_at(line, "перевод строки внутри строкового литерала");
+                }
+                if (ch == '\\' && pos + 1 < source.size()) {
+                    // Экранируем только кавычку и обратный слэш: остальные
+                    // правила Graphviz на имена вершин не влияют.
+                    const char escaped = source[pos + 1];
+                    if (escaped == '"' || escaped == '\\') {
+                        text.push_back(escaped);
+                    } else {
+                        text.push_back(ch);
+                        text.push_back(escaped);
+                    }
+                    pos += 2;
+                    continue;
+                }
+                text.push_back(ch);
+                ++pos;
+            }
+            if (!closed) {
+                fail_at(line, "незакрытая строка");
+            }
+            tokens.push_back(DotToken{DotTokenType::identifier, std::move(text), line, true});
+            continue;
+        }
+
+        const auto* next = pos + 1 < source.size() ? &source[pos + 1] : nullptr;
+        const bool number_start =
+            std::isdigit(c) != 0 || c == '.' ||
+            (c == '-' && next != nullptr &&
+             (std::isdigit(static_cast<unsigned char>(*next)) != 0 || *next == '.'));
+
+        if (number_start) {
+            const std::size_t begin = pos;
+            ++pos;
+            while (pos < source.size()) {
+                const unsigned char digit = static_cast<unsigned char>(source[pos]);
+                if (std::isdigit(digit) != 0 || digit == '.') {
+                    ++pos;
+                    continue;
+                }
+                if (digit == 'e' || digit == 'E') {
+                    ++pos;
+                    // Знак экспоненты — только сразу после e/E, иначе `1->2`
+                    // съело бы дефис стрелки в число.
+                    if (pos < source.size() && (source[pos] == '+' || source[pos] == '-')) {
+                        ++pos;
+                    }
+                    continue;
+                }
+                break;
+            }
+            tokens.push_back(
+                DotToken{DotTokenType::identifier, source.substr(begin, pos - begin), line, false});
+            continue;
+        }
+
+        if (is_dot_name_char(c)) {
+            const std::size_t begin = pos;
+            while (pos < source.size() &&
+                   is_dot_name_char(static_cast<unsigned char>(source[pos]))) {
+                ++pos;
+            }
+            tokens.push_back(
+                DotToken{DotTokenType::identifier, source.substr(begin, pos - begin), line, false});
+            continue;
+        }
+
+        fail_at(line, std::string("неожиданный символ '") + static_cast<char>(c) + "'");
+    }
+
+    tokens.push_back(DotToken{DotTokenType::end, {}, line, false});
+    return tokens;
+}
+
+// Неотрицательное целое из имени вершины; nullopt — имя не числовое.
+std::optional<std::size_t> parse_vertex_index(const std::string& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    std::size_t value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return std::nullopt;
+        }
+        const std::size_t digit = static_cast<std::size_t>(c - '0');
+        if (value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
+            return std::numeric_limits<std::size_t>::max();
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+// Конечное число из текста атрибута; nullopt — не число или не конечно.
+std::optional<double> parse_edge_weight(const std::string& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    std::size_t consumed = 0;
+    double value = 0.0;
+    try {
+        value = std::stod(text, &consumed);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (consumed != text.size() || !std::isfinite(value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+struct DotAttributes {
+    std::optional<double> weight;
+    // to_dot() пишет вес в label; в чужих файлах label часто текст, поэтому
+    // нечисловой label молча игнорируется, а нечисловой weight — ошибка.
+    std::optional<double> label;
+};
+
+struct DotStatement {
+    // Один элемент — объявление вершины, два и больше — цепочка рёбер.
+    std::vector<std::string> vertices;
+    DotAttributes attributes;
+};
+
+class DotParser {
+public:
+    DotParser(std::vector<DotToken> tokens, std::string filename)
+        : filename_(std::move(filename)), tokens_(std::move(tokens)) {}
+
+    std::vector<DotStatement> parse() {
+        if (is_keyword("strict")) {
+            advance();
+        }
+        if (is_keyword("graph")) {
+            fail("неориентированный graph не поддерживается: нужен digraph");
+        }
+        if (!is_keyword("digraph")) {
+            fail("ожидался 'digraph'");
+        }
+        advance();
+        if (peek().type == DotTokenType::identifier) {
+            advance();  // имя графа не используется
+        }
+        expect(DotTokenType::lbrace, "ожидался '{'");
+
+        std::vector<DotStatement> statements;
+        while (peek().type != DotTokenType::rbrace) {
+            if (peek().type == DotTokenType::end) {
+                fail("неожиданный конец файла: пропущена '}'");
+            }
+            if (peek().type == DotTokenType::semicolon) {
+                advance();
+                continue;
+            }
+            if (peek().type != DotTokenType::identifier) {
+                fail("ожидался идентификатор вершины");
+            }
+            if (is_keyword("subgraph")) {
+                fail("подграфы (subgraph) не поддерживаются");
+            }
+            if (is_keyword("graph") || is_keyword("node") || is_keyword("edge")) {
+                // Атрибуты по умолчанию для графа/узлов/рёбер. Вес в них не
+                // применяем: молча подменять веса рёбер — хуже, чем отказаться.
+                const std::size_t line = peek().line;
+                advance();
+                if (parse_attributes().weight) {
+                    fail_at(line,
+                            "вес в атрибутах по умолчанию не поддерживается: "
+                            "задайте weight на ребре");
+                }
+                if (peek().type == DotTokenType::semicolon) {
+                    advance();
+                }
+                continue;
+            }
+
+            DotStatement statement;
+            statement.vertices.push_back(take_identifier());
+            while (peek().type == DotTokenType::arrow) {
+                advance();
+                statement.vertices.push_back(take_identifier());
+            }
+            if (peek().type == DotTokenType::dash_dash) {
+                fail("неориентированное ребро '--': поддерживается только '->'");
+            }
+            statement.attributes = parse_attributes();
+            statements.push_back(std::move(statement));
+            if (peek().type == DotTokenType::semicolon) {
+                advance();
+            }
+        }
+        advance();  // '}'
+        if (peek().type == DotTokenType::semicolon) {
+            advance();
+        }
+        if (peek().type != DotTokenType::end) {
+            fail("лишние данные после '}'");
+        }
+        return statements;
+    }
+
+private:
+    const DotToken& peek(std::size_t offset = 0) const {
+        const std::size_t index = std::min(pos_ + offset, tokens_.size() - 1);
+        return tokens_[index];
+    }
+
+    void advance() {
+        if (pos_ + 1 < tokens_.size()) {
+            ++pos_;
+        }
+    }
+
+    bool is_keyword(const std::string& text) const {
+        return peek().type == DotTokenType::identifier && !peek().quoted &&
+               peek().text == text;
+    }
+
+    [[noreturn]] void fail_at(std::size_t line, const std::string& message) const {
+        throw std::invalid_argument(filename_ + ":" + std::to_string(line) + ": " + message);
+    }
+
+    [[noreturn]] void fail(const std::string& message) const { fail_at(peek().line, message); }
+
+    void expect(DotTokenType type, const std::string& message) {
+        if (peek().type != type) {
+            fail(message);
+        }
+        advance();
+    }
+
+    std::string take_identifier() {
+        if (peek().type != DotTokenType::identifier) {
+            fail("ожидался идентификатор вершины или вес");
+        }
+        std::string text = peek().text;
+        advance();
+        return text;
+    }
+
+    DotAttributes parse_attributes() {
+        DotAttributes attributes;
+        while (peek().type == DotTokenType::lbracket) {
+            advance();
+            while (peek().type != DotTokenType::rbracket) {
+                if (peek().type == DotTokenType::end) {
+                    fail("незакрытый список атрибутов '['");
+                }
+                if (peek().type == DotTokenType::comma || peek().type == DotTokenType::semicolon) {
+                    advance();
+                    continue;
+                }
+                const std::size_t line = peek().line;
+                const std::string key = take_identifier();
+                if (peek().type != DotTokenType::equals) {
+                    continue;  // ключ без значения, например `shape=box` съеден выше
+                }
+                advance();
+                const std::string value = take_identifier();
+                if (key == "weight") {
+                    const auto parsed = parse_edge_weight(value);
+                    if (!parsed) {
+                        fail_at(line, "вес ребра должен быть конечным числом, получено '" +
+                                          value + "'");
+                    }
+                    attributes.weight = parsed;
+                } else if (key == "label") {
+                    attributes.label = parse_edge_weight(value);
+                }
+            }
+            advance();  // ']'
+        }
+        return attributes;
+    }
+
+    std::string filename_;
+    std::vector<DotToken> tokens_;
+    std::size_t pos_ = 0;
+};
+
+void build_graph_from_dot(Graph& graph, const std::vector<DotStatement>& statements) {
+    std::vector<std::string> names;
+    std::unordered_map<std::string, std::size_t> positions;
+    for (const auto& statement : statements) {
+        for (const auto& name : statement.vertices) {
+            if (positions.emplace(name, names.size()).second) {
+                names.push_back(name);
+            }
+        }
+    }
+
+    // Числовое имя — это индекс вершины (как в JSON/CSV и собственном to_dot).
+    // Нечисловые имена получают новые индексы после последнего числового и
+    // после уже существующих вершин: `5 -> a` даёт ребро 5 -> 6, а загрузка в
+    // непустой граф не переиспользует чужие вершины.
+    std::vector<std::optional<std::size_t>> indices(names.size());
+    std::size_t max_numeric = 0;
+    bool has_numeric = false;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        indices[i] = parse_vertex_index(names[i]);
+        if (!indices[i]) {
+            continue;
+        }
+        if (*indices[i] > kMaxLoadedVertexIndex) {
+            throw std::invalid_argument("vertex index in DOT is too large");
+        }
+        max_numeric = std::max(max_numeric, *indices[i]);
+        has_numeric = true;
+    }
+
+    std::size_t next_index = std::max(graph.vertex_count(), has_numeric ? max_numeric + 1 : 0);
+    for (auto& index : indices) {
+        if (index) {
+            continue;
+        }
+        if (next_index > kMaxLoadedVertexIndex) {
+            throw std::invalid_argument("vertex index in DOT is too large");
+        }
+        index = next_index;
+        ++next_index;
+    }
+
+    std::size_t required = graph.vertex_count();
+    for (const auto& index : indices) {
+        required = std::max(required, *index + 1);
+    }
+    while (graph.vertex_count() < required) {
+        graph.add_vertex();
+    }
+
+    const auto index_of = [&](const std::string& name) {
+        return *indices[positions.at(name)];
+    };
+    for (const auto& statement : statements) {
+        const double weight =
+            statement.attributes.weight.value_or(statement.attributes.label.value_or(1.0));
+        for (std::size_t i = 1; i < statement.vertices.size(); ++i) {
+            graph.add_edge(index_of(statement.vertices[i - 1]), index_of(statement.vertices[i]),
+                           weight);
+        }
+    }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -671,6 +1146,21 @@ void Graph::load_from_json(const std::string& filename) {
     for (const auto& edge : edges) {
         add_edge(edge);
     }
+}
+
+void Graph::load_from_dot(const std::string& filename) {
+    std::ifstream file(filename, std::ios::binary);
+    if (!file.is_open()) {
+        throw std::runtime_error("could not open file: " + filename);
+    }
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    if (file.bad()) {
+        throw std::runtime_error("could not read file: " + filename);
+    }
+
+    DotParser parser(dot_tokenize(buffer.str(), filename), filename);
+    build_graph_from_dot(*this, parser.parse());
 }
 
 std::string Graph::to_dot() const {
