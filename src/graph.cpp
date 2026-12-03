@@ -401,6 +401,47 @@ std::vector<std::size_t> Graph::get_negative_cycle() const {
 // Floyd-Warshall
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// Снимок строки и столбца k. Нужен всегда: при отрицательном цикле
+// (dist[k][k] < 0) чтение dist[i][k] уже после обновления в этом же проходе
+// меняло бы результат, и последовательная ветка расходилась бы с параллельной.
+void floyd_warshall_snapshot(const std::vector<std::vector<double>>& dist, std::size_t k,
+                             std::vector<double>& row_k, std::vector<double>& col_k) {
+    const std::size_t n = dist.size();
+    for (std::size_t j = 0; j < n; ++j) {
+        row_k[j] = dist[k][j];
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        col_k[i] = dist[i][k];
+    }
+}
+
+// Релаксация строк [begin, end) по готовому снимку. Диапазоны строк не
+// пересекаются, поэтому функцию можно звать из потоков.
+void floyd_warshall_relax_rows(std::vector<std::vector<double>>& dist,
+                               const std::vector<double>& row_k,
+                               const std::vector<double>& col_k,
+                               std::size_t begin, std::size_t end) {
+    for (std::size_t i = begin; i < end; ++i) {
+        if (col_k[i] == kInfinity) {
+            continue;
+        }
+        const double dik = col_k[i];
+        for (std::size_t j = 0; j < row_k.size(); ++j) {
+            if (row_k[j] == kInfinity) {
+                continue;
+            }
+            const double candidate = dik + row_k[j];
+            if (candidate < dist[i][j]) {
+                dist[i][j] = candidate;
+            }
+        }
+    }
+}
+
+}  // namespace
+
 std::vector<std::vector<double>> Graph::floyd_warshall_init() const {
     const std::size_t n = vertex_count_;
     std::vector<std::vector<double>> dist(n, std::vector<double>(n, kInfinity));
@@ -419,33 +460,11 @@ std::vector<std::vector<double>> Graph::floyd_warshall() const {
     auto dist = floyd_warshall_init();
     const std::size_t n = vertex_count_;
 
-    // Снимок строки и столбца k: при отрицательном цикле (dist[k][k] < 0)
-    // чтение dist[i][k] уже после обновления в этом же проходе меняло бы
-    // результат, и матрица расходилась бы с параллельной веткой.
     std::vector<double> row_k(n);
     std::vector<double> col_k(n);
     for (std::size_t k = 0; k < n; ++k) {
-        for (std::size_t j = 0; j < n; ++j) {
-            row_k[j] = dist[k][j];
-        }
-        for (std::size_t i = 0; i < n; ++i) {
-            col_k[i] = dist[i][k];
-        }
-        for (std::size_t i = 0; i < n; ++i) {
-            if (col_k[i] == kInfinity) {
-                continue;
-            }
-            const double dik = col_k[i];
-            for (std::size_t j = 0; j < n; ++j) {
-                if (row_k[j] == kInfinity) {
-                    continue;
-                }
-                const double candidate = dik + row_k[j];
-                if (candidate < dist[i][j]) {
-                    dist[i][j] = candidate;
-                }
-            }
-        }
+        floyd_warshall_snapshot(dist, k, row_k, col_k);
+        floyd_warshall_relax_rows(dist, row_k, col_k, 0, n);
     }
     return dist;
 }
@@ -473,31 +492,8 @@ std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_
     constexpr std::size_t kParallelThreshold = 256;
     if (num_threads <= 1 || n < kParallelThreshold) {
         for (std::size_t k = 0; k < n; ++k) {
-            // Снимок строки и столбца k нужен и здесь: при отрицательном цикле
-            // dist[k][k] < 0, и чтение dist[i][k] уже после обновления в этом
-            // проходе меняло бы результат — последовательная ветка расходилась
-            // бы с параллельной на одном и том же входе.
-            for (std::size_t j = 0; j < n; ++j) {
-                row_k[j] = dist[k][j];
-            }
-            for (std::size_t i = 0; i < n; ++i) {
-                col_k[i] = dist[i][k];
-            }
-            for (std::size_t i = 0; i < n; ++i) {
-                if (col_k[i] == kInfinity) {
-                    continue;
-                }
-                const double dik = col_k[i];
-                for (std::size_t j = 0; j < n; ++j) {
-                    if (row_k[j] == kInfinity) {
-                        continue;
-                    }
-                    const double candidate = dik + row_k[j];
-                    if (candidate < dist[i][j]) {
-                        dist[i][j] = candidate;
-                    }
-                }
-            }
+            floyd_warshall_snapshot(dist, k, row_k, col_k);
+            floyd_warshall_relax_rows(dist, row_k, col_k, 0, n);
         }
         return dist;
     }
@@ -510,30 +506,13 @@ std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_
             // Снимок строки и столбца k убирает гонку с обновлением строки k.
 #  pragma omp single
             {
-                for (std::size_t j = 0; j < n; ++j) {
-                    row_k[j] = dist[k][j];
-                }
-                for (std::size_t i = 0; i < n; ++i) {
-                    col_k[i] = dist[i][k];
-                }
+                floyd_warshall_snapshot(dist, k, row_k, col_k);
             }
             // У single неявный барьер: снимок готов для всех потоков.
 #  pragma omp for schedule(static)
             for (std::ptrdiff_t idx = 0; idx < static_cast<std::ptrdiff_t>(n); ++idx) {
                 const auto i = static_cast<std::size_t>(idx);
-                if (col_k[i] == kInfinity) {
-                    continue;
-                }
-                const double dik = col_k[i];
-                for (std::size_t j = 0; j < n; ++j) {
-                    if (row_k[j] == kInfinity) {
-                        continue;
-                    }
-                    const double candidate = dik + row_k[j];
-                    if (candidate < dist[i][j]) {
-                        dist[i][j] = candidate;
-                    }
-                }
+                floyd_warshall_relax_rows(dist, row_k, col_k, i, i + 1);
             }
             // У omp for неявный барьер перед следующей итерацией k.
         }
@@ -543,12 +522,7 @@ std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_
     workers.reserve(num_threads);
     const std::size_t chunk = (n + num_threads - 1) / num_threads;
     for (std::size_t k = 0; k < n; ++k) {
-        for (std::size_t j = 0; j < n; ++j) {
-            row_k[j] = dist[k][j];
-        }
-        for (std::size_t i = 0; i < n; ++i) {
-            col_k[i] = dist[i][k];
-        }
+        floyd_warshall_snapshot(dist, k, row_k, col_k);
 
         workers.clear();
         for (std::size_t t = 0; t < num_threads; ++t) {
@@ -558,21 +532,7 @@ std::vector<std::vector<double>> Graph::floyd_warshall_parallel(std::size_t num_
                 break;
             }
             workers.emplace_back([&, begin, end]() {
-                for (std::size_t i = begin; i < end; ++i) {
-                    if (col_k[i] == kInfinity) {
-                        continue;
-                    }
-                    const double dik = col_k[i];
-                    for (std::size_t j = 0; j < n; ++j) {
-                        if (row_k[j] == kInfinity) {
-                            continue;
-                        }
-                        const double candidate = dik + row_k[j];
-                        if (candidate < dist[i][j]) {
-                            dist[i][j] = candidate;
-                        }
-                    }
-                }
+                floyd_warshall_relax_rows(dist, row_k, col_k, begin, end);
             });
         }
         for (auto& worker : workers) {
