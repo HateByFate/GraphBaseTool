@@ -12,6 +12,9 @@
 | `igraph_benchmark.py` | Сравнение с `python-igraph` | `igraph`, `psutil` (опционально) |
 | `run_benchmarks.py` | Оркестратор: запускает всё, собирает JSON, пишет отчёт и графики | stdlib; `matplotlib` для графиков |
 | `bench_schema.py` | Общие поля строки и проверка по схеме | stdlib |
+| `baseline.json` | Зафиксированные медианы на конкретном стенде — точка отсчёта | — |
+| `../scripts/check_baseline.py` | Сравнение текущего прогона с `baseline.json`, поиск регрессий | stdlib |
+| `../scripts/perf_common.py` | Общие хелперы: поиск бинарника, прогоны, описание стенда | stdlib |
 | `schema/benchmark_row.schema.json` | Канонический формат строки benchmark-JSON | — |
 | `validate_benchmarks.py` | Проверка JSONL/JSON-файла по схеме (в CI и вручную) | stdlib |
 
@@ -88,6 +91,30 @@ python3 benchmarks/run_benchmarks.py --out-dir results
 - `benchmark_results.json` — сырые строки;
 - `benchmark_results.md` — таблицы;
 - `benchmark_time_ms.png`, `benchmark_memory_mb.png` — графики (если есть matplotlib).
+
+## Сравнение с baseline
+
+`baseline.json` — медианы `performance_test` на конкретном стенде (CPU, ОС,
+компилятор, флаги, seed). Это точка отсчёта «стало ли хуже», а не абсолютный
+эталон скорости.
+
+```sh
+python3 scripts/check_baseline.py     # 0 — регрессий нет, 1 — есть, 2 — ошибка ввода/прогона
+```
+
+Порог регрессии — ×1.25, для точек дешевле 0.1 мс — ×1.60: у них фиксированные
+накладные `profile_operation` сравнимы с самой операцией. Другой seed — ошибка
+(датасеты разные), другой стенд — предупреждение.
+
+Baseline обновляется только при изменении алгоритма, стенда или датасета.
+Отчёт и baseline пишутся одной командой, из одного прогона:
+
+```sh
+python3 scripts/make_perf_report.py --runs 7 --write-baseline --note "причина"
+```
+
+В CI сравнение не запускается: раннеры GitHub — другой стенд, это давало бы
+ложные регрессии.
 
 ## Опциональные зависимости
 
