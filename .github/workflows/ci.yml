@@ -15,7 +15,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ catch2 nlohmann-json3-dev
+          sudo apt-get install -y cmake g++ catch2 nlohmann-json3-dev libboost-graph-dev
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -30,6 +30,16 @@ jobs:
         run: |
           python3 benchmarks/run_benchmarks.py --skip-external --no-plots --out-dir "$RUNNER_TEMP/bench"
           python3 benchmarks/validate_benchmarks.py "$RUNNER_TEMP/bench/benchmark_results.json"
+
+      - name: Boost comparison schema
+        run: |
+          # Цель compare_boost опциональна (нужны заголовки Boost Graph):
+          # без неё шаг должен пропускаться, а не падать с кодом 127.
+          if [ -x ./build/bin/compare_boost ]; then
+            ./build/bin/compare_boost | python3 benchmarks/validate_benchmarks.py -
+          else
+            echo "compare_boost not built: Boost Graph headers not found"
+          fi
 
       - name: Install
         run: cmake --install build --prefix "$RUNNER_TEMP/graphbase-install"

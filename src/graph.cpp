@@ -37,6 +37,81 @@ void require_finite_weight(double weight) {
     }
 }
 
+// Двоичная куча с индексированным доступом для Дейкстры: decrease-key вместо
+// ленивого удаления. Вершина лежит в куче не больше одного раза, поэтому память
+// O(V), а не O(E), и лишние pop() не тратятся на устаревшие записи.
+//
+// Ключ вершины — её текущее расстояние: отдельного массива ключей нет, куча
+// читает distances[vertex], поэтому дополнительных 8 байт на вершину тоже нет.
+class IndexedMinHeap {
+public:
+    IndexedMinHeap(std::size_t vertices, const std::vector<double>& keys)
+        : keys_(keys), heap_(vertices), position_(vertices, kNotInHeap) {}
+
+    [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
+
+    // Вставка вершины или уменьшение ключа уже лежащей в куче.
+    void push_or_decrease(std::size_t vertex) {
+        std::size_t index = position_[vertex];
+        if (index == kNotInHeap) {
+            index = size_;
+            ++size_;
+        }
+        // Подъём «дыркой»: элемент не переставляется на каждом уровне, а
+        // сдвигаются только родители; вершина встаёт один раз в конце.
+        while (index > 0) {
+            const std::size_t parent = (index - 1) / 2;
+            if (keys_[heap_[parent]] <= keys_[vertex]) {
+                break;
+            }
+            heap_[index] = heap_[parent];
+            position_[heap_[index]] = index;
+            index = parent;
+        }
+        heap_[index] = vertex;
+        position_[vertex] = index;
+    }
+
+    [[nodiscard]] std::size_t pop_min() {
+        const std::size_t top = heap_[0];
+        position_[top] = kNotInHeap;
+        --size_;
+        if (size_ == 0) {
+            return top;
+        }
+        const std::size_t last = heap_[size_];
+        std::size_t index = 0;
+        for (;;) {
+            const std::size_t left = 2 * index + 1;
+            if (left >= size_) {
+                break;
+            }
+            const std::size_t right = left + 1;
+            std::size_t smallest = left;
+            if (right < size_ && keys_[heap_[right]] < keys_[heap_[left]]) {
+                smallest = right;
+            }
+            if (keys_[heap_[smallest]] >= keys_[last]) {
+                break;
+            }
+            heap_[index] = heap_[smallest];
+            position_[heap_[index]] = index;
+            index = smallest;
+        }
+        heap_[index] = last;
+        position_[last] = index;
+        return top;
+    }
+
+private:
+    static constexpr std::size_t kNotInHeap = std::numeric_limits<std::size_t>::max();
+
+    const std::vector<double>& keys_;
+    std::vector<std::size_t> heap_;      // позиция в куче -> вершина
+    std::vector<std::size_t> position_;  // вершина -> позиция в куче
+    std::size_t size_ = 0;
+};
+
 std::string trim_left(const std::string& line) {
     const auto first = std::find_if_not(line.begin(), line.end(), [](unsigned char c) {
         return std::isspace(c) != 0;
@@ -568,13 +643,11 @@ void Graph::validate_vertex(std::size_t vertex) const {
 }
 
 void Graph::validate_no_negative_weights() const {
-    for (const auto& edges : adjacency_) {
-        for (const auto& edge : edges) {
-            if (edge.weight < 0.0) {
-                throw std::invalid_argument(
-                    "negative edge weight is not supported by this algorithm");
-            }
-        }
+    // Счётчик ведётся при мутациях, поэтому проверка O(1) и не требует
+    // сканирования рёбер на каждом вызове.
+    if (negative_edge_count_ != 0) {
+        throw std::invalid_argument(
+            "negative edge weight is not supported by this algorithm");
     }
 }
 
@@ -611,10 +684,16 @@ void Graph::add_edge(std::size_t from, std::size_t to, double weight) {
                                  [to](const InternalEdge& e) { return e.to == to; });
     if (it != edges.end()) {
         // Повторное ребро обновляет вес, а не плодит дубликаты.
+        if (it->weight < 0.0) {
+            --negative_edge_count_;
+        }
         it->weight = weight;
     } else {
         edges.push_back({to, weight});
         ++edge_count_;
+    }
+    if (weight < 0.0) {
+        ++negative_edge_count_;
     }
     invalidate_cache();
 }
@@ -628,6 +707,9 @@ bool Graph::remove_edge(std::size_t from, std::size_t to) {
                                  [to](const InternalEdge& e) { return e.to == to; });
     if (it == edges.end()) {
         return false;
+    }
+    if (it->weight < 0.0) {
+        --negative_edge_count_;
     }
     edges.erase(it);
     --edge_count_;
@@ -646,7 +728,13 @@ void Graph::update_edge_weight(std::size_t from, std::size_t to, double weight) 
     if (it == edges.end()) {
         throw std::invalid_argument("update_edge_weight: edge does not exist");
     }
+    if (it->weight < 0.0) {
+        --negative_edge_count_;
+    }
     it->weight = weight;
+    if (weight < 0.0) {
+        ++negative_edge_count_;
+    }
     invalidate_cache();
 }
 
@@ -703,21 +791,18 @@ std::vector<double> Graph::dijkstra(std::size_t start) const {
     std::vector<double> distances(n, kInfinity);
     distances[start] = 0.0;
 
-    using Node = std::pair<double, std::size_t>;
-    std::priority_queue<Node, std::vector<Node>, std::greater<>> queue;
-    queue.push({0.0, start});
+    // Ключи кучи — сами расстояния: отдельного массива ключей нет.
+    IndexedMinHeap queue(n, distances);
+    queue.push_or_decrease(start);
 
     while (!queue.empty()) {
-        const auto [dist, u] = queue.top();
-        queue.pop();
-        if (dist > distances[u]) {
-            continue;
-        }
-        for (const auto& edge : adjacency_[u]) {
-            const double candidate = dist + edge.weight;
+        const std::size_t vertex = queue.pop_min();
+        const double distance = distances[vertex];
+        for (const auto& edge : adjacency_[vertex]) {
+            const double candidate = distance + edge.weight;
             if (candidate < distances[edge.to]) {
                 distances[edge.to] = candidate;
-                queue.push({candidate, edge.to});
+                queue.push_or_decrease(edge.to);
             }
         }
     }
@@ -899,18 +984,20 @@ void floyd_warshall_relax_row(std::vector<std::vector<double>>& dist,
                               const std::vector<double>& row_k,
                               const std::vector<double>& col_k,
                               std::size_t i) {
-    if (col_k[i] == kInfinity) {
+    const double dik = col_k[i];
+    if (dik == kInfinity) {
         return;
     }
-    const double dik = col_k[i];
-    for (std::size_t j = 0; j < row_k.size(); ++j) {
-        if (row_k[j] == kInfinity) {
-            continue;
-        }
-        const double candidate = dik + row_k[j];
-        if (candidate < dist[i][j]) {
-            dist[i][j] = candidate;
-        }
+    // Ветвления в горячем цикле нет: dik + inf == inf, а min(inf, inf) == inf,
+    // поэтому пропускать недостижимые пары не нужно. Простой цикл по строке
+    // компилятор векторизует (minpd), и он быстрее ветки на каждой паре — даже
+    // на разреженных графах, где раньше срабатывал `continue`.
+    double* row = dist[i].data();
+    const double* k_row = row_k.data();
+    const std::size_t n = row_k.size();
+    for (std::size_t j = 0; j < n; ++j) {
+        const double candidate = dik + k_row[j];
+        row[j] = candidate < row[j] ? candidate : row[j];
     }
 }
 

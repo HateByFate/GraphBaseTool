@@ -1,72 +1,29 @@
 #include <GraphBaseTool/graph.hpp>
+
+#include "bench_dataset.hpp"
 #include "bench_schema.hpp"
-#include <iostream>
-#include <chrono>
-#include <random>
-#include <nlohmann/json.hpp>
-#include <vector>
+
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
-#include <cerrno>
+#include <iostream>
+#include <random>
 #include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
 
 using namespace routing;
 using json = nlohmann::json;
 
+// Датасет общий с другими бенчмарками: см. benchmarks/bench_dataset.hpp.
+using graphbase_bench::build_graph;
+using graphbase_bench::prepare_edges;
+using graphbase_bench::read_seed;
+
 namespace {
 
-// Seed по умолчанию фиксирован: иначе каждый прогон меряет другой граф и
-// цифры нельзя сравнивать. Переопределяется через GRAPHBASE_BENCH_SEED.
-constexpr unsigned long long kDefaultSeed = 20261203;
-
 constexpr size_t kParallelThreads = 4;
-
-unsigned long long read_seed() {
-    if (const char* raw = std::getenv("GRAPHBASE_BENCH_SEED")) {
-        errno = 0;
-        char* end = nullptr;
-        const unsigned long long parsed = std::strtoull(raw, &end, 10);
-        // Хвост и переполнение — ошибка ввода; молча брать «12» из «12abc» нельзя.
-        if (end != raw && *end == '\0' && errno != ERANGE) {
-            return parsed;
-        }
-    }
-    return kDefaultSeed;
-}
-
-// Рёбра готовятся заранее: замер graph_creation должен мерить библиотеку
-// (add_vertex/add_edge), а не перебор n² пар и shuffle.
-std::vector<Edge> prepare_edges(size_t num_vertices, size_t num_edges, std::mt19937_64& rng) {
-    std::vector<std::pair<size_t, size_t>> pairs;
-    pairs.reserve(num_vertices * (num_vertices - 1));
-    for (size_t from = 0; from < num_vertices; ++from) {
-        for (size_t to = 0; to < num_vertices; ++to) {
-            if (from != to) {
-                pairs.emplace_back(from, to);
-            }
-        }
-    }
-    std::shuffle(pairs.begin(), pairs.end(), rng);
-
-    std::uniform_real_distribution<double> weights(1.0, 100.0);
-    std::vector<Edge> edges;
-    edges.reserve(std::min(num_edges, pairs.size()));
-    for (size_t i = 0; i < num_edges && i < pairs.size(); ++i) {
-        edges.push_back({pairs[i].first, pairs[i].second, weights(rng)});
-    }
-    return edges;
-}
-
-Graph build_graph(size_t num_vertices, const std::vector<Edge>& edges) {
-    Graph graph;
-    for (size_t i = 0; i < num_vertices; ++i) {
-        graph.add_vertex();
-    }
-    for (const auto& edge : edges) {
-        graph.add_edge(edge);
-    }
-    return graph;
-}
 
 void print_row(const std::string& operation, size_t size, size_t edges, const json& result,
                unsigned long long seed, const json& extra = json::object()) {
@@ -236,10 +193,11 @@ json testAStarOptimized(Graph& graph, size_t startVertex, size_t endVertex) {
 
 int main() {
     const unsigned long long seed = read_seed();
-    std::mt19937_64 rng(seed);
 
     for (size_t size : {100, 200, 500, 1000}) {
         const size_t edge_count = size * 2;
+        // Seed точки, а не сквозной rng: датасет не зависит от порядка прогонов.
+        std::mt19937_64 rng = graphbase_bench::point_rng(seed, size, edge_count);
         const std::vector<Edge> edge_list = prepare_edges(size, edge_count, rng);
 
         print_row("graph_creation", size, edge_count, testGraphCreation(size, edge_list), seed);

@@ -186,6 +186,11 @@ private:
     bool caching_enabled_ = false;
     mutable std::unordered_map<std::size_t, std::vector<double>> distance_cache_;
 
+    // Число рёбер с отрицательным весом. Ведётся при мутациях, поэтому
+    // проверка dijkstra/a_star («отрицательных весов нет») — сравнение с нулём,
+    // а не сканирование всех рёбер. const-методы ничего не пишут.
+    std::size_t negative_edge_count_ = 0;
+
     mutable std::vector<ProfilingResult> profiling_results_;
     mutable std::size_t peak_memory_delta_ = 0;
     mutable std::size_t total_operations_ = 0;

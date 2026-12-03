@@ -212,6 +212,7 @@ python3 scripts/check_baseline.py          # сравнить с benchmarks/base
 - Архитектура и API: `docs/ARCHITECTURE_AND_API.md`
 - План развития: `docs/ROADMAP.md`
 - Производительность стенда: `docs/PERFORMANCE.md`
+- Сравнение с Boost.Graph, `networkx` и `igraph`: `docs/COMPARISON.md`
 - История версий: `CHANGELOG.md`
 
 ## Структура проекта
@@ -231,6 +232,7 @@ GraphBaseTool/
 │   ├── ARCHITECTURE_AND_API.md
 │   ├── ROADMAP.md
 │   ├── PERFORMANCE.md
+│   ├── COMPARISON.md
 │   └── images/dijkstra_grid.gif
 ├── .github/workflows/ci.yml
 ├── CMakeLists.txt

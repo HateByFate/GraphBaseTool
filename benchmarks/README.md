@@ -7,7 +7,9 @@
 | Файл | Что делает | Зависимости |
 |---|---|---|
 | `performance_test.cpp` | Замеры самого `GraphBaseTool` (Dijkstra, A*, Bellman-Ford, Floyd, parallel, кэш) | только библиотека |
-| `boost_benchmark.cpp` | Сравнение с Boost.Graph (Dijkstra/Floyd/A*) | Boost Graph headers (опционально) |
+| `compare_boost.cpp` | Сравнение с Boost.Graph на том же датасете, что у `performance_test` (Dijkstra/Floyd) | Boost Graph headers (опционально) |
+| `boost_benchmark.cpp` | Историческое сравнение с Boost.Graph на плотных графах (10×N рёбер) | Boost Graph headers (опционально) |
+| `bench_dataset.hpp` | Общий генератор датасета: seed, `prepare_edges`, `build_graph` | только библиотека |
 | `networkx_benchmark.py` | Сравнение с `networkx` | `networkx`, `psutil` (опционально) |
 | `igraph_benchmark.py` | Сравнение с `python-igraph` | `igraph`, `psutil` (опционально) |
 | `run_benchmarks.py` | Оркестратор: запускает всё, собирает JSON, пишет отчёт и графики | stdlib; `matplotlib` для графиков |
@@ -58,7 +60,8 @@ cmake --build build -j"$(nproc)"
 
 Бинарники появятся в `build/bin/`:
 - `build/bin/performance_test`
-- `build/bin/boost_benchmark` (если найден Boost Graph)
+- `build/bin/compare_boost` (если найден Boost Graph)
+- `build/bin/boost_benchmark` (если найден Boost Graph; историческая плотность 10×N)
 
 ## Запуск
 
@@ -67,6 +70,16 @@ cmake --build build -j"$(nproc)"
 ```sh
 ./build/bin/performance_test
 ```
+
+Сравнение с Boost.Graph на одном и том же графе (тот же seed и та же плотность,
+что у `performance_test`; отдельно 2×N и 10×N рёбер):
+
+```sh
+./build/bin/compare_boost
+```
+
+`boost_benchmark` строит графы плотнее (10×N рёбер) и генерирует их
+недетерминированно — для честного сравнения используйте `compare_boost`.
 
 Полный прогон + отчёт + графики:
 
