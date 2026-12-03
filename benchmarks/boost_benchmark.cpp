@@ -113,8 +113,7 @@ void create_random_graph(Graph& g, int num_vertices, int num_edges) {
 // Функция для измерения памяти с усреднением
 double measure_memory_usage(const std::function<void()>& func) {
     std::vector<double> measurements;
-    double base_memory = get_base_memory_usage();
-    
+
     for (int i = 0; i < 3; ++i) {  // Делаем 3 измерения
         // Очищаем память перед измерением
         std::vector<int> dummy;
