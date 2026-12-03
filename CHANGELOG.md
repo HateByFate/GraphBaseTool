@@ -7,6 +7,22 @@
 
 ### Added
 
+- Python-интеграция без биндингов: `integrations/python/graphbase_cli.py` —
+  обёртка над CLI (`subprocess` + `json`, только стандартная библиотека).
+  Граф передаётся путём к `.json`/`.dot` или списком рёбер (словари либо тройки
+  `from/to/weight`), бинарь ищется по `GRAPHBASE_BIN`, дереву сборки и `PATH`;
+  ошибки CLI приходят как `GraphBaseError` с кодом возврата. Тесты
+  `integrations/python/test_graphbase_cli.py` без pytest, регистрируются в
+  `ctest` как `python_cli_test`, если найден Python 3.
+- CLI `graphbase` (`cli/`): граф из JSON или DOT, команды `dijkstra`,
+  `bellman-ford`, `floyd-warshall`, `info`, результат в JSON со `schema_version`
+  (недостижимые вершины — `null`, а не `Infinity`). Логика вынесена в статическую
+  библиотеку `graphbase_cli`, поэтому тесты зовут `run()` напрямую, без процессов.
+- `Graph::load_from_dot`: чтение подмножества Graphviz DOT — только `digraph`,
+  цепочки `a -> b -> c`, атрибуты `weight` (синоним `label`, как в `to_dot`),
+  комментарии `//`, `/* */`, `#`. Имена из одних цифр трактуются как индексы
+  вершин, остальные нумеруются по порядку появления; `graph`, `--` и `subgraph` —
+  ошибка входных данных, а не молчаливое угадывание.
 - Стабильная схема benchmark-JSON: `benchmarks/schema/benchmark_row.schema.json`,
   `schema_version` и `unit` в каждой строке (`performance_test`, `boost_benchmark`,
   networkx/igraph), общие константы в `benchmarks/bench_schema.hpp`/`bench_schema.py`.

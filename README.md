@@ -16,6 +16,8 @@
   `floyd_warshall`, `floyd_warshall_parallel`, `floyd_warshall_bitset`.
 - Поиск отрицательных циклов в любой компоненте графа.
 - Загрузка из CSV/JSON и экспорт в Graphviz DOT.
+- CLI `graphbase`: граф из JSON/DOT, расстояния и путь в JSON — интеграция из
+  любого языка без биндингов.
 - Кэш расстояний с автоматической инвалидацией при любом изменении графа.
 - Статистика графа и профилирование операций.
 - Кроссплатформенность: Linux и Windows.
@@ -66,6 +68,7 @@ ctest --test-dir build -C Release --output-on-failure
 - `-DGRAPHBASE_BUILD_TESTS=OFF` — без тестов;
 - `-DGRAPHBASE_BUILD_BENCHMARKS=OFF` — без бенчмарков;
 - `-DGRAPHBASE_BUILD_EXAMPLES=OFF` — без примеров;
+- `-DGRAPHBASE_BUILD_CLI=OFF` — без CLI `graphbase`;
 - `-DGRAPHBASE_ENABLE_NATIVE=ON` — `-march=native` (бинарь будет непереносимым);
 - `-DGRAPHBASE_USE_OPENMP=OFF` — отключить OpenMP.
 - `-DGRAPHBASE_ENABLE_SANITIZERS=ON` — сборка с ASan+UBSan (GCC/Clang, не MSVC).
@@ -113,6 +116,45 @@ int main() {
 
 При multi-config сборке (MSVC) исполняемые файлы лежат в `build/bin/Release/`
 и имеют расширение `.exe`, например `build\bin\Release\grid_astar.exe`.
+
+## CLI
+
+`graphbase` — тонкая обёртка над библиотекой: читает граф, печатает результат
+алгоритма в JSON. Интеграция из любого языка без биндингов — `subprocess` плюс
+`json.loads`.
+
+```bash
+./build/bin/graphbase dijkstra --graph road.json --from 0 --to 7
+./build/bin/graphbase bellman-ford --graph rates.json --from 0
+./build/bin/graphbase floyd-warshall --graph map.dot --from 3
+./build/bin/graphbase info --graph map.dot
+```
+
+- Вход: `.json` (массив рёбер или `{"edges": [...]}`, формат
+  `Graph::load_from_json`) либо `.dot`/`.gv` (подмножество Graphviz, только
+  `digraph` — см. `Graph::load_from_dot`).
+- Выход: JSON со `schema_version`, `algorithm`, `graph`, `distances`, `path`,
+  `path_weight`, `has_negative_cycle`. Недостижимые вершины — `null`:
+  `Infinity` в JSON недопустим.
+- Путь отдаёт `dijkstra --to`; `bellman-ford` и `floyd-warshall` путь не
+  возвращают (при отрицательных весах библиотека его не обещает).
+- Коды возврата: `0` — успех, `1` — ошибка аргументов, `2` — ошибка входных
+  данных, `3` — ошибка ввода-вывода. Полная справка — `graphbase --help`.
+
+Готовая обёртка для Python — `integrations/python/graphbase_cli.py` (только
+стандартная библиотека, без биндингов; подробности в
+`integrations/python/README.md`):
+
+```python
+from graphbase_cli import GraphBase
+
+cli = GraphBase()  # build/bin/graphbase, $GRAPHBASE_BIN или явный путь
+result = cli.dijkstra([(0, 1, 2.5), (1, 2, 1.0)], source=0, target=2)
+print(result["distances"], result["path"])  # [0.0, 2.5, 3.5] [0, 1, 2]
+```
+
+Тесты обёртки: `python3 -m unittest discover -s integrations/python`. Они же
+регистрируются в `ctest` как `python_cli_test`, если найден Python 3.
 
 ## Семантика и инварианты
 
@@ -178,7 +220,10 @@ python3 scripts/check_baseline.py          # сравнить с benchmarks/base
 GraphBaseTool/
 ├── include/GraphBaseTool/graph.hpp
 ├── src/graph.cpp
+├── cli/
 ├── tests/graph_test.cpp
+├── tests/dot_test.cpp
+├── tests/cli_test.cpp
 ├── examples/
 ├── benchmarks/
 ├── scripts/

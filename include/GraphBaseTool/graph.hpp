@@ -136,6 +136,14 @@ public:
     // --- Загрузка и экспорт ---
     void load_from_csv(const std::string& filename);
     void load_from_json(const std::string& filename);
+    // Подмножество Graphviz: только `digraph`, цепочки `a -> b -> c`,
+    // атрибуты `[weight=…]` (`label` — запасной источник веса, если он число,
+    // как в to_dot; нечисловой label игнорируется), комментарии `//`, `/* */`,
+    // `#`. Неориентированный `graph`, `--`, `subgraph` и weight в атрибутах по
+    // умолчанию — ошибка входных данных. Имя из одних цифр — индекс вершины;
+    // остальные имена добавляются новыми вершинами после существующих и после
+    // последнего числового индекса.
+    void load_from_dot(const std::string& filename);
     [[nodiscard]] std::string to_dot() const;
 
     // --- Кэширование ---

@@ -57,9 +57,13 @@
 
 ## Этап 4: интеграция без обязательного Python
 
-- [ ] CLI `graphbase`: чтение графа из JSON/DOT, вывод расстояний/пути в JSON.
+- [x] CLI `graphbase`: чтение графа из JSON/DOT, вывод расстояний/пути в JSON.
       Дешёвая интеграция для любого языка, включая Python через `subprocess`.
-- [ ] Пример интеграции из Python без биндингов (обёртка над CLI).
+      `cli/`: команды `dijkstra`, `bellman-ford`, `floyd-warshall`, `info`,
+      JSON со `schema_version`, тесты `tests/cli_test.cpp`.
+- [x] Пример интеграции из Python без биндингов (обёртка над CLI):
+      `integrations/python/graphbase_cli.py`, только stdlib; тесты
+      `integrations/python/test_graphbase_cli.py` гоняются и через `ctest`.
 - [ ] Расширить C++-пример интеграции до реального кейса (сейчас — consumer smoke).
 
 ## Этап 5 (условный): Python bindings
